@@ -1,0 +1,5 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+body{background:#f7f8fa;color:#1f2a37}
+:focus-visible{outline:2px solid #2f5d7c;outline-offset:2px}
+.react-flow__attribution{display:none}
+@media (prefers-reduced-motion:reduce){.react-flow__edge circle{display:none}}

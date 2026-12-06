@@ -1,0 +1,133 @@
+'use client';
+import { useEffect, useMemo, useState } from 'react';
+import type { Node, Edge } from '@xyflow/react';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, ReferenceDot, CartesianGrid, Legend } from 'recharts';
+import { Canvas } from './Canvas';
+import { stages as chapter1 } from '@/content/chapter1';
+import type { Stage, Extra } from '@/content/types';
+import { MODEL, latencyMs, maxLatencyMs, roundMs, capacity, dbLoadAfterCache } from '@/lib/model';
+import { chapter2Sandbox, W0, type W } from './chapter2/sandbox';
+import { chapter3Sandbox, W3_0, type W3 } from './chapter3/sandbox';
+
+const DEFAULT_LOAD_MAX = 6000; // chapter 1 traffic slider range
+const kfmt = (v:number) => v >= 1000 ? `${v / 1000}k` : `${v}`;
+
+export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
+  const [i, setI] = useState(0); const [load, setLoad] = useState(1500); const [dead, setDead] = useState<string[]>([]);
+  const [hit, setHit] = useState(80); const [uid, setUid] = useState(42); const [celeb, setCeleb] = useState(false);
+  const [w, setW] = useState<W>(W0);
+  const set = <K extends keyof W>(k:K, v:W[K]) => setW(p => ({ ...p, [k]:v }));
+  const [w3, setW3] = useState<W3>(W3_0);
+  const set3 = <K extends keyof W3>(k:K, v:W3[K]) => setW3(p => ({ ...p, [k]:v }));
+  const s = stages[i];
+  useEffect(() => { setDead([]); if (s.loadInit) setLoad(s.loadInit); }, [i]); // eslint-disable-line
+  const jump = (x:Extra) => { const k = stages.findIndex(st => st.extra === x); if (k >= 0) setI(k); };
+
+  const box = s.extra ? (chapter2Sandbox({ extra:s.extra, w, set, dead, hit, setHit, jump })
+    ?? chapter3Sandbox({ extra:s.extra, w:w3, set:set3, dead, hit, setHit, load, setLoad, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX })) : null;
+  const synced = box?.syncLoad ?? null;
+  useEffect(() => { if (synced !== null) setLoad(synced); }, [synced, i]);
+
+  const vis = s.nodes.filter(n => !n.minLoad || load >= n.minLoad).map(n => ({ ...n, ...box?.overrides?.[n.id] }));
+  const units = vis.filter(n => (n.kind === 'server' || n.kind === 'dc') && !dead.includes(n.id));
+  const cap = Math.round(capacity(units, { mult:s.mult, multAlive:!dead.includes(s.focus?.[0] ?? '') }));
+  const base = box?.baseMs ?? MODEL.baseLatencyMs;
+  const notes = dead.map(d => s.kill?.[d]).filter(Boolean) as [boolean, string][];
+  const outage = units.length === 0 || notes.some(k => k[0]);
+  const latency = outage ? null : roundMs(latencyMs(load, cap, base));
+  const util = cap > 0 ? load / cap : 0;
+  const dbLoad = s.extra === 'cache' ? Math.round(dbLoadAfterCache(load, hit, !dead.includes('cache'))) : null;
+  const shard = uid % 4;
+  const focus = box?.focus ?? s.focus ?? [];
+  const hot = box?.hot ?? [];
+
+  const nodes: Node[] = useMemo(() => vis.map(n => ({ id:n.id, type:'arch', position:{ x:n.x, y:n.y },
+    data:{ label:n.label, kind:n.kind, dead:dead.includes(n.id), focus:focus.includes(n.id) || (s.extra === 'shard' && n.id === `sh${shard}`), hot:(s.extra === 'shard' && celeb && n.id === 'sh2') || hot.includes(n.id) } })),
+    [s, load, dead, uid, celeb, focus.join(), hot.join(), vis.map(n => n.label).join()]); // eslint-disable-line
+  const edges: Edge[] = useMemo(() => s.edges.filter(e => vis.some(n => n.id === e.source) && vis.some(n => n.id === e.target)).map(e => ({
+    id:e.id, source:e.source, target:e.target, type:'pulse', label:e.label,
+    data:{ dead:dead.includes(e.source) || dead.includes(e.target), load, hot:(s.extra === 'shard' && celeb && e.target === 'sh2') || (box !== null && !outage && load > cap && e.target === 'web') || hot.includes(e.target) } })),
+    [s, load, dead, celeb, outage, cap, box !== null, hot.join()]); // eslint-disable-line
+  const toggle = (id: string) => s.kill?.[id] && setDead(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
+  const label = (id: string) => vis.find(n => n.id === id)?.label ?? s.nodes.find(n => n.id === id)?.label ?? id;
+
+  const loadMax = s.loadMax ?? DEFAULT_LOAD_MAX;
+  const loadStep = Math.max(100, Math.round(loadMax / 60 / 100) * 100);
+  const curveMax = s.loadMax ?? 12000; const curveStep = curveMax / 12;
+  const curve = Array.from({ length: 13 }, (_, k) => ({ load:k * curveStep, ms: outage ? null : roundMs(latencyMs(k * curveStep, cap, base)) }));
+  const vh = Array.from({ length: 12 }, (_, k) => ({ cost:k + 1, up: Math.min(k + 1, 8), out: k + 1 }));
+  const dotX = Math.min(curveMax, Math.round(load / curveStep) * curveStep);
+
+  const latencyChart = (
+    <LineChart data={curve}><CartesianGrid stroke="#eef0f3" /><XAxis dataKey="load" fontSize={11} tickFormatter={curveMax > 12000 ? kfmt : undefined} /><YAxis fontSize={11} unit="ms" /><Tooltip />
+      <Line name="Latency" dataKey="ms" stroke="#2f5d7c" dot={false} connectNulls={false} />{latency && <ReferenceDot x={dotX} y={Math.min(latency, roundMs(maxLatencyMs(base)))} r={5} fill="#2f5d7c" />}</LineChart>);
+
+  return (
+    <div className="grid min-h-screen lg:h-screen lg:grid-cols-[minmax(380px,5fr)_7fr]">
+      <section className="overflow-y-auto border-r border-line bg-white px-8 py-8">
+        <nav className="mb-8 flex flex-wrap gap-1.5" aria-label="Stages">
+          {stages.map((st, k) => (
+            <button key={st.id} onClick={() => setI(k)} title={st.name} aria-label={`Stage ${k + 1}: ${st.name}`} aria-current={k === i}
+              className={`h-7 w-7 rounded border text-xs ${k === i ? 'border-accent bg-accent text-white' : 'border-line text-muted hover:border-accent'}`}>{k + 1}</button>))}
+        </nav>
+        <h1 className="font-serif text-3xl leading-tight">{s.title}</h1>
+        <ul className="mt-5 space-y-3 text-[15px] leading-relaxed">{s.points.map(p => <li key={p} className="border-l-2 border-line pl-3">{p}</li>)}</ul>
+        {(s.pros.length > 0 || s.cons.length > 0) && (
+          <div className="mt-8 grid gap-4 sm:grid-cols-2">
+            <div><h2 className="mb-2 font-serif text-lg text-good">Advantages</h2>{s.pros.map(p => <div key={p} className="mb-1.5 border-l-4 border-good/70 bg-good/5 px-3 py-1.5 text-sm">{p}</div>)}</div>
+            <div><h2 className="mb-2 font-serif text-lg text-bad">Trade-offs</h2>{s.cons.map(p => <div key={p} className="mb-1.5 border-l-4 border-bad/70 bg-bad/5 px-3 py-1.5 text-sm">{p}</div>)}</div>
+          </div>)}
+        <div className="mt-10 flex justify-between text-sm">
+          <button disabled={i === 0} onClick={() => setI(i - 1)} className="rounded border border-line px-4 py-2 disabled:opacity-30">Previous</button>
+          <button disabled={i === stages.length - 1} onClick={() => setI(i + 1)} className="rounded bg-accent px-4 py-2 text-white disabled:opacity-30">Next stage</button>
+        </div>
+      </section>
+
+      <section className="flex min-h-[80vh] flex-col lg:min-h-0">
+        <div className="relative min-h-[320px] flex-1"><Canvas key={s.id} nodes={nodes} edges={edges} onNodeClick={toggle} /></div>
+        <div className="space-y-4 border-t border-line bg-white px-6 py-4 text-sm lg:max-h-[62vh] lg:overflow-y-auto">
+          <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
+            <label className="flex items-center gap-3">Traffic <input type="range" min={100} max={loadMax} step={loadStep} value={load} onChange={e => setLoad(+e.target.value)} className="accent-[#2f5d7c]" /><span className="w-24 tabular-nums">{load} req/s</span></label>
+            {synced !== null && <span className="text-xs text-muted">Set from the estimate below; drag to override.</span>}
+            {s.extra === 'cache' && <label className="flex items-center gap-3">Cache hit rate <input type="range" min={0} max={99} value={hit} onChange={e => setHit(+e.target.value)} className="accent-[#2f5d7c]" /><span className="tabular-nums">{hit}%</span></label>}
+            {s.extra === 'shard' && <>
+              <label className="flex items-center gap-2">user_id <input type="number" value={uid} min={0} onChange={e => setUid(Math.max(0, +e.target.value || 0))} className="w-24 rounded border border-line px-2 py-1" /> % 4 = <b>shard {shard}</b></label>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={celeb} onChange={e => setCeleb(e.target.checked)} />Three celebrities land on shard 2</label></>}
+          </div>
+          {box?.panel}
+          {Object.keys(s.kill ?? {}).length > 0 && (
+            <div className="flex flex-wrap items-center gap-2"><span className="text-muted">Fail a component:</span>
+              {Object.keys(s.kill!).map(id => <button key={id} onClick={() => toggle(id)} aria-pressed={dead.includes(id)} className={`rounded border px-2.5 py-1 text-xs ${dead.includes(id) ? 'border-bad bg-bad/10 text-bad' : 'border-line hover:border-accent'}`}>{dead.includes(id) ? 'Restore ' : 'Kill '}{label(id)}</button>)}
+              <span className="text-xs text-muted">or click a node</span></div>)}
+          <div className="flex flex-wrap gap-x-10 gap-y-1" aria-live="polite">
+            <div><span className="text-muted">Status </span><b className={outage ? 'text-bad' : load > cap ? 'text-bad' : 'text-good'}>{outage ? 'Outage' : load > cap ? 'Overloaded' : 'Healthy'}</b></div>
+            <div><span className="text-muted">Capacity </span><b className="tabular-nums">{cap} req/s</b></div>
+            <div><span className="text-muted">Utilization </span><b className={`tabular-nums ${!outage && util > 1 ? 'text-bad' : ''}`}>{outage ? 'n/a' : `${Math.round(util * 100)}%`}</b></div>
+            <div><span className="text-muted">Latency </span><b className="tabular-nums">{latency ? `${latency} ms` : 'n/a'}</b></div>
+            {dbLoad !== null && <div><span className="text-muted">Database load </span><b className="tabular-nums">{dbLoad} req/s</b></div>}
+            {box?.metrics.map(m => <div key={m.k}><span className="text-muted">{m.k} </span><b className={`tabular-nums ${m.tone === 'good' ? 'text-good' : m.tone === 'bad' ? 'text-bad' : ''}`}>{m.v}</b></div>)}
+          </div>
+          {notes.map(([, t]) => <p key={t} className="border-l-2 border-accent pl-3">{t}</p>)}
+          {box?.chart ? (
+            <div className={`grid gap-4 ${box.wide ? '' : 'md:grid-cols-2'}`}>
+              <div><div className="mb-1 text-xs text-muted">Latency against load (req/s)</div><div className="h-40"><ResponsiveContainer width="100%" height="100%">{latencyChart}</ResponsiveContainer></div></div>
+              <div><div className="mb-1 text-xs text-muted">{box.chartTitle}</div><div className={box.wide ? 'h-80' : 'h-40'}><ResponsiveContainer width="100%" height="100%">{box.chart}</ResponsiveContainer></div></div>
+            </div>
+          ) : (
+            <div className="h-36">
+              <ResponsiveContainer width="100%" height="100%">
+                {s.extra === 'vh' ? (
+                  <LineChart data={vh}><CartesianGrid stroke="#eef0f3" /><XAxis dataKey="cost" fontSize={11} label={{ value:'Cost (relative)', fontSize:11, position:'insideBottom', offset:-2 }} /><YAxis fontSize={11} /><Tooltip /><Legend verticalAlign="top" height={20} />
+                    <Line name="Scale up (hits hardware limit)" dataKey="up" stroke="#a0524a" dot={false} /><Line name="Scale out" dataKey="out" stroke="#4f7f6b" dot={false} /></LineChart>
+                ) : latencyChart}
+              </ResponsiveContainer>
+            </div>)}
+          <p className="text-xs text-muted">
+            Modeled values, not benchmarks: latency = {roundMs(base)} ms ÷ (1 − utilization), capped at MODEL.maxUtilization ({MODEL.maxUtilization}); each server adds MODEL.rpsPerServer ({MODEL.rpsPerServer.toLocaleString('en-US')} req/s). See lib/model.ts.
+            {box?.note && <> {box.note}</>}
+          </p>
+        </div>
+      </section>
+    </div>
+  );
+}
