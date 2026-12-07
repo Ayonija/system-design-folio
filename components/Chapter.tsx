@@ -5,9 +5,14 @@ import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, ReferenceD
 import { Canvas } from './Canvas';
 import { stages as chapter1 } from '@/content/chapter1';
 import type { Stage, Extra } from '@/content/types';
-import { MODEL, latencyMs, maxLatencyMs, roundMs, capacity, dbLoadAfterCache } from '@/lib/model';
+import { MODEL, latencyMs, maxLatencyMs, roundMs, capacity, dbLoadAfterCache, fmtInt } from '@/lib/model';
 import { chapter2Sandbox, W0, type W } from './chapter2/sandbox';
 import { chapter3Sandbox, W3_0, type W3 } from './chapter3/sandbox';
+import { chapter4Sandbox, W4_0, type W4 } from './chapter4/sandbox';
+import { chapter7Sandbox, W7_0, type W7 } from './chapter7/sandbox';
+import { chapter5Sandbox, W5_0, type W5 } from './chapter5/sandbox';
+import { chapter6Sandbox, W6_0, type W6 } from './chapter6/sandbox';
+import { chapter8Sandbox, W8_0, type W8 } from './chapter8/sandbox';
 
 const DEFAULT_LOAD_MAX = 6000; // chapter 1 traffic slider range
 const kfmt = (v:number) => v >= 1000 ? `${v / 1000}k` : `${v}`;
@@ -19,36 +24,56 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
   const set = <K extends keyof W>(k:K, v:W[K]) => setW(p => ({ ...p, [k]:v }));
   const [w3, setW3] = useState<W3>(W3_0);
   const set3 = <K extends keyof W3>(k:K, v:W3[K]) => setW3(p => ({ ...p, [k]:v }));
+  const [w4, setW4] = useState<W4>(W4_0);
+  const set4 = <K extends keyof W4>(k:K, v:W4[K]) => setW4(p => ({ ...p, [k]:v }));
+  const [w7, setW7] = useState<W7>(W7_0);
+  const set7 = <K extends keyof W7>(k:K, v:W7[K]) => setW7(p => ({ ...p, [k]:v }));
+  const [w5, setW5] = useState<W5>(W5_0);
+  const set5 = <K extends keyof W5>(k:K, v:W5[K]) => setW5(p => ({ ...p, [k]:v }));
+  const [w6, setW6] = useState<W6>(W6_0);
+  const set6 = <K extends keyof W6>(k:K, v:W6[K]) => setW6(p => ({ ...p, [k]:v }));
+  const [w8, setW8] = useState<W8>(W8_0);
+  const set8 = <K extends keyof W8>(k:K, v:W8[K]) => setW8(p => ({ ...p, [k]:v }));
   const s = stages[i];
   useEffect(() => { setDead([]); if (s.loadInit) setLoad(s.loadInit); }, [i]); // eslint-disable-line
   const jump = (x:Extra) => { const k = stages.findIndex(st => st.extra === x); if (k >= 0) setI(k); };
 
   const box = s.extra ? (chapter2Sandbox({ extra:s.extra, w, set, dead, hit, setHit, jump })
-    ?? chapter3Sandbox({ extra:s.extra, w:w3, set:set3, dead, hit, setHit, load, setLoad, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX })) : null;
+    ?? chapter3Sandbox({ extra:s.extra, w:w3, set:set3, dead, hit, setHit, load, setLoad, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX })
+    ?? chapter4Sandbox({ extra:s.extra, w:w4, set:set4, dead, load, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX })
+    ?? chapter7Sandbox({ extra:s.extra, w:w7, set:set7, dead, load })
+    ?? chapter5Sandbox({ extra:s.extra, w:w5, set:set5, dead, hit, setHit, load })
+    ?? chapter6Sandbox({ extra:s.extra, w:w6, set:set6, dead, load, setLoad, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX, jump })
+    ?? chapter8Sandbox({ extra:s.extra, w:w8, set:set8, dead, load, hit, setHit })) : null;
+  const kill = box?.kill ?? s.kill;
   const synced = box?.syncLoad ?? null;
   useEffect(() => { if (synced !== null) setLoad(synced); }, [synced, i]);
 
-  const vis = s.nodes.filter(n => !n.minLoad || load >= n.minLoad).map(n => ({ ...n, ...box?.overrides?.[n.id] }));
-  const units = vis.filter(n => (n.kind === 'server' || n.kind === 'dc') && !dead.includes(n.id));
-  const cap = Math.round(capacity(units, { mult:s.mult, multAlive:!dead.includes(s.focus?.[0] ?? '') }));
+  const vis = s.nodes.filter(n => (!n.minLoad || load >= n.minLoad) && !box?.hide?.includes(n.id)).map(n => ({ ...n, ...box?.overrides?.[n.id] }));
+  const units = vis.filter(n => (n.unit ?? (n.kind === 'server' || n.kind === 'dc')) && !dead.includes(n.id));
+  // Chapter 5 sets capacity from the busiest server on the hash ring; every other chapter sums server capacities.
+  const cap = Math.round(box?.capRps ?? capacity(units, { mult:s.mult, multAlive:!dead.includes(s.focus?.[0] ?? '') }));
   const base = box?.baseMs ?? MODEL.baseLatencyMs;
-  const notes = dead.map(d => s.kill?.[d]).filter(Boolean) as [boolean, string][];
-  const outage = units.length === 0 || notes.some(k => k[0]);
-  const latency = outage ? null : roundMs(latencyMs(load, cap, base));
-  const util = cap > 0 ? load / cap : 0;
+  const notes = dead.map(d => kill?.[d]).filter(Boolean) as [boolean, string][];
+  // Load that reaches the servers: the traffic slider, unless a rate limiter (chapter 4) admits less.
+  const flow = box?.admitted ?? load;
+  const outage = units.length === 0 || notes.some(k => k[0]) || !!box?.outage;
+  const latency = outage ? null : roundMs(latencyMs(flow, cap, base));
+  const util = cap > 0 ? flow / cap : 0;
   const dbLoad = s.extra === 'cache' ? Math.round(dbLoadAfterCache(load, hit, !dead.includes('cache'))) : null;
   const shard = uid % 4;
   const focus = box?.focus ?? s.focus ?? [];
-  const hot = box?.hot ?? [];
+  // Nodes marked unit:true glow brick, with brick pulses into them, while the stage is overloaded (chapter 7 opts in; earlier chapters are unchanged).
+  const hot = [...(box?.hot ?? []), ...(!outage && flow > cap ? units.filter(n => n.unit).map(n => n.id) : [])];
 
-  const nodes: Node[] = useMemo(() => vis.map(n => ({ id:n.id, type:'arch', position:{ x:n.x, y:n.y },
-    data:{ label:n.label, kind:n.kind, dead:dead.includes(n.id), focus:focus.includes(n.id) || (s.extra === 'shard' && n.id === `sh${shard}`), hot:(s.extra === 'shard' && celeb && n.id === 'sh2') || hot.includes(n.id) } })),
-    [s, load, dead, uid, celeb, focus.join(), hot.join(), vis.map(n => n.label).join()]); // eslint-disable-line
-  const edges: Edge[] = useMemo(() => s.edges.filter(e => vis.some(n => n.id === e.source) && vis.some(n => n.id === e.target)).map(e => ({
+  const nodes: Node[] = useMemo(() => vis.map(n => ({ id:n.id, type:'arch', position:{ x:n.x, y:n.y }, ...(n.kind === 'ring' ? { draggable:false, selectable:false } : {}),
+    data:{ label:n.label, kind:n.kind, dead:dead.includes(n.id), focus:focus.includes(n.id) || (s.extra === 'shard' && n.id === `sh${shard}`), hot:(s.extra === 'shard' && celeb && n.id === 'sh2') || hot.includes(n.id), ring: n.kind === 'ring' ? box?.ring : undefined } })),
+    [s, load, dead, uid, celeb, focus.join(), hot.join(), vis.map(n => n.label).join(), box?.ring]); // eslint-disable-line
+  const edges: Edge[] = useMemo(() => (box?.edges ?? s.edges).filter(e => vis.some(n => n.id === e.source) && vis.some(n => n.id === e.target)).map(e => ({
     id:e.id, source:e.source, target:e.target, type:'pulse', label:e.label,
-    data:{ dead:dead.includes(e.source) || dead.includes(e.target), load, hot:(s.extra === 'shard' && celeb && e.target === 'sh2') || (box !== null && !outage && load > cap && e.target === 'web') || hot.includes(e.target) } })),
-    [s, load, dead, celeb, outage, cap, box !== null, hot.join()]); // eslint-disable-line
-  const toggle = (id: string) => s.kill?.[id] && setDead(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
+    data:{ dead:dead.includes(e.source) || dead.includes(e.target), load: vis.find(n => n.id === e.target)?.kind === 'server' ? flow : load, hot:(s.extra === 'shard' && celeb && e.target === 'sh2') || (box !== null && !outage && flow > cap && e.target === 'web') || hot.includes(e.target) } })),
+    [s, load, flow, dead, celeb, outage, cap, box !== null, hot.join(), box?.edges?.map(e => `${e.id}:${e.label ?? ''}`).join()]); // eslint-disable-line
+  const toggle = (id: string) => kill?.[id] && setDead(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
   const label = (id: string) => vis.find(n => n.id === id)?.label ?? s.nodes.find(n => n.id === id)?.label ?? id;
 
   const loadMax = s.loadMax ?? DEFAULT_LOAD_MAX;
@@ -56,7 +81,7 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
   const curveMax = s.loadMax ?? 12000; const curveStep = curveMax / 12;
   const curve = Array.from({ length: 13 }, (_, k) => ({ load:k * curveStep, ms: outage ? null : roundMs(latencyMs(k * curveStep, cap, base)) }));
   const vh = Array.from({ length: 12 }, (_, k) => ({ cost:k + 1, up: Math.min(k + 1, 8), out: k + 1 }));
-  const dotX = Math.min(curveMax, Math.round(load / curveStep) * curveStep);
+  const dotX = Math.min(curveMax, Math.round(flow / curveStep) * curveStep);
 
   const latencyChart = (
     <LineChart data={curve}><CartesianGrid stroke="#eef0f3" /><XAxis dataKey="load" fontSize={11} tickFormatter={curveMax > 12000 ? kfmt : undefined} /><YAxis fontSize={11} unit="ms" /><Tooltip />
@@ -84,10 +109,10 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
       </section>
 
       <section className="flex min-h-[80vh] flex-col lg:min-h-0">
-        <div className="relative min-h-[320px] flex-1"><Canvas key={s.id} nodes={nodes} edges={edges} onNodeClick={toggle} /></div>
+        <div className="relative min-h-[320px] flex-1">{(box?.figure ?? s.figure) && <p className="pointer-events-none absolute left-4 top-3 z-10 text-xs text-muted">{box?.figure ?? s.figure}</p>}<Canvas key={s.id} nodes={nodes} edges={edges} onNodeClick={toggle} /></div>
         <div className="space-y-4 border-t border-line bg-white px-6 py-4 text-sm lg:max-h-[62vh] lg:overflow-y-auto">
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-            <label className="flex items-center gap-3">Traffic <input type="range" min={100} max={loadMax} step={loadStep} value={load} onChange={e => setLoad(+e.target.value)} className="accent-[#2f5d7c]" /><span className="w-24 tabular-nums">{load} req/s</span></label>
+            <label className="flex items-center gap-3">Traffic <input type="range" min={100} max={loadMax} step={loadStep} value={load} onChange={e => setLoad(+e.target.value)} className="accent-[#2f5d7c]" /><span className="min-w-24 tabular-nums">{loadMax >= 1_000_000 ? fmtInt(load) : load} req/s</span></label>
             {synced !== null && <span className="text-xs text-muted">Set from the estimate below; drag to override.</span>}
             {s.extra === 'cache' && <label className="flex items-center gap-3">Cache hit rate <input type="range" min={0} max={99} value={hit} onChange={e => setHit(+e.target.value)} className="accent-[#2f5d7c]" /><span className="tabular-nums">{hit}%</span></label>}
             {s.extra === 'shard' && <>
@@ -95,12 +120,13 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
               <label className="flex items-center gap-2"><input type="checkbox" checked={celeb} onChange={e => setCeleb(e.target.checked)} />Three celebrities land on shard 2</label></>}
           </div>
           {box?.panel}
-          {Object.keys(s.kill ?? {}).length > 0 && (
+          {Object.keys(kill ?? {}).length > 0 && (
             <div className="flex flex-wrap items-center gap-2"><span className="text-muted">Fail a component:</span>
-              {Object.keys(s.kill!).map(id => <button key={id} onClick={() => toggle(id)} aria-pressed={dead.includes(id)} className={`rounded border px-2.5 py-1 text-xs ${dead.includes(id) ? 'border-bad bg-bad/10 text-bad' : 'border-line hover:border-accent'}`}>{dead.includes(id) ? 'Restore ' : 'Kill '}{label(id)}</button>)}
+              {Object.keys(kill!).map(id => <button key={id} onClick={() => toggle(id)} aria-pressed={dead.includes(id)} className={`rounded border px-2.5 py-1 text-xs ${dead.includes(id) ? 'border-bad bg-bad/10 text-bad' : 'border-line hover:border-accent'}`}>{dead.includes(id) ? 'Restore ' : 'Kill '}{label(id)}</button>)}
               <span className="text-xs text-muted">or click a node</span></div>)}
           <div className="flex flex-wrap gap-x-10 gap-y-1" aria-live="polite">
-            <div><span className="text-muted">Status </span><b className={outage ? 'text-bad' : load > cap ? 'text-bad' : 'text-good'}>{outage ? 'Outage' : load > cap ? 'Overloaded' : 'Healthy'}</b></div>
+            <div><span className="text-muted">Status </span><b className={outage ? 'text-bad' : flow > cap ? 'text-bad' : 'text-good'}>{outage ? 'Outage' : flow > cap ? 'Overloaded' : 'Healthy'}</b></div>
+            {box?.admitted !== undefined && <div><span className="text-muted">To servers </span><b className="tabular-nums">{Math.round(flow)} req/s</b></div>}
             <div><span className="text-muted">Capacity </span><b className="tabular-nums">{cap} req/s</b></div>
             <div><span className="text-muted">Utilization </span><b className={`tabular-nums ${!outage && util > 1 ? 'text-bad' : ''}`}>{outage ? 'n/a' : `${Math.round(util * 100)}%`}</b></div>
             <div><span className="text-muted">Latency </span><b className="tabular-nums">{latency ? `${latency} ms` : 'n/a'}</b></div>
@@ -110,7 +136,7 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
           {notes.map(([, t]) => <p key={t} className="border-l-2 border-accent pl-3">{t}</p>)}
           {box?.chart ? (
             <div className={`grid gap-4 ${box.wide ? '' : 'md:grid-cols-2'}`}>
-              <div><div className="mb-1 text-xs text-muted">Latency against load (req/s)</div><div className="h-40"><ResponsiveContainer width="100%" height="100%">{latencyChart}</ResponsiveContainer></div></div>
+              <div><div className="mb-1 text-xs text-muted">{box.admitted !== undefined ? 'Latency against load on the API servers (req/s)' : 'Latency against load (req/s)'}</div><div className="h-40"><ResponsiveContainer width="100%" height="100%">{latencyChart}</ResponsiveContainer></div></div>
               <div><div className="mb-1 text-xs text-muted">{box.chartTitle}</div><div className={box.wide ? 'h-80' : 'h-40'}><ResponsiveContainer width="100%" height="100%">{box.chart}</ResponsiveContainer></div></div>
             </div>
           ) : (
@@ -123,7 +149,7 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
               </ResponsiveContainer>
             </div>)}
           <p className="text-xs text-muted">
-            Modeled values, not benchmarks: latency = {roundMs(base)} ms ÷ (1 − utilization), capped at MODEL.maxUtilization ({MODEL.maxUtilization}); each server adds MODEL.rpsPerServer ({MODEL.rpsPerServer.toLocaleString('en-US')} req/s). See lib/model.ts.
+            Modeled values, not benchmarks: latency = {roundMs(base)} ms ÷ (1 − utilization), capped at MODEL.maxUtilization ({MODEL.maxUtilization}); {box?.capRps === undefined ? <>each server adds MODEL.rpsPerServer ({MODEL.rpsPerServer.toLocaleString('en-US')} req/s).</> : <>capacity comes from the widget model below.</>} See lib/model.ts.
             {box?.note && <> {box.note}</>}
           </p>
         </div>

@@ -2,7 +2,7 @@
 // Chapter 2 sandbox widgets. Pure render blocks: state lives in Chapter.tsx; every number comes from lib/model.ts.
 import type { ReactNode, ReactElement } from 'react';
 import { ResponsiveContainer, LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend, Cell, ReferenceLine } from 'recharts';
-import type { Extra } from '@/content/types';
+import type { Extra, E, RingSpec } from '@/content/types';
 import {
   MODEL, UNITS, BITS_PER_BYTE, BYTES_PER_ASCII_CHAR, LATENCY_OPS, NINES, TWITTER_DEFAULTS, powerOfTwo, requestBudget, downtime, parallel, serial,
   twitter, plan, scaleCost, serversNeeded, fmt, fmtInt, fmtBytes, fmtBytesBinary, fmtNs, fmtDuration, fmtPct, roundMs,
@@ -33,6 +33,22 @@ export type Sandbox = {
   baseMs?:number; syncLoad?:number; overrides?:Record<string, { cap?:number; label?:string }>; focus?:string[];
   /** Optional: nodes drawn as overloaded (brick ring, brick pulses into them). */
   hot?:string[];
+  /** Optional: requests/s that reach the servers after rate limiting. Status, utilization, latency and pulses into servers use it. Default: the traffic slider. */
+  admitted?:number;
+  /** Optional: force the Outage status (e.g. a limiter that fails closed). */
+  outage?:boolean;
+  /** Optional: nodes to leave off the canvas for the current widget setting. */
+  hide?:string[];
+  /** Optional: failure notes for the current widget setting; replaces the stage's `kill`. */
+  kill?:Record<string, [boolean, string]>;
+  /** Optional: edges for the current widget setting; replace the stage's `edges` (chapter 5 relabels and reroutes them). */
+  edges?:E[];
+  /** Optional: stage capacity in req/s, replacing the sum of server capacities (chapter 5: the busiest server on the ring sets it). */
+  capRps?:number;
+  /** Optional: what the 'ring' node draws (chapter 5). */
+  ring?:RingSpec;
+  /** Optional: canvas caption for the current widget setting; replaces the stage's `figure` (chapter 5 canvases change figure as you act). */
+  figure?:string;
 };
 type Set = <K extends keyof W>(k:K, v:W[K]) => void;
 type Args = { extra:Extra; w:W; set:Set; dead:string[]; hit:number; setHit:(v:number) => void; jump:(x:Extra) => void };

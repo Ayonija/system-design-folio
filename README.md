@@ -1,4 +1,4 @@
-# System Design Folio
+# System Design with Ayonija
 
 An interactive companion to Alex Xu's *System Design Interview*. Each chapter becomes a page where you can read the design and also run it.
 
@@ -18,6 +18,11 @@ Every chapter uses a **split-screen layout**:
 | Scale From Zero to Millions of Users | `/chapters/scaling-from-zero` |
 | Back-of-the-Envelope Estimation | `/chapters/back-of-the-envelope` |
 | A Framework for System Design Interviews | `/chapters/system-design-interview-framework` |
+| Design a Rate Limiter | `/chapters/rate-limiter` |
+| Design Consistent Hashing | `/chapters/consistent-hashing` |
+| Design a Key-Value Store | `/chapters/key-value-store` |
+| Design a Unique ID Generator in Distributed Systems | `/chapters/unique-id-generator` |
+| Design a URL Shortener | `/chapters/url-shortener` |
 
 ## Tech Stack
 

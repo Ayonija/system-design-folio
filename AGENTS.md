@@ -15,3 +15,16 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Chapter content rules
+
+### Figure references must be visible
+
+Name a book figure ("Figure 7-5", "the book's Figure 7-7 example") only on a stage that shows that figure with a visible label. A stage shows a figure in one of two ways:
+
+- Its canvas redraws the figure, and the stage sets `figure: 'Figure 7-2: …'`, which `components/Chapter.tsx` draws as a caption over the canvas.
+- Its sandbox widget draws the figure and labels it with the figure number.
+
+Anywhere else, describe it in plain words ("the book's worked example", "stage 9 decodes it") without the figure number. The rule covers stage points, sandbox buttons, chart titles and notes. Redraw figures as graphs or drawings, never as screenshots.
+
+Before you call a chapter done, run `npm run check:figures`. It must report no stage for your chapter.
