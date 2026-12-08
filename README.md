@@ -23,6 +23,9 @@ Every chapter uses a **split-screen layout**:
 | Design a Key-Value Store | `/chapters/key-value-store` |
 | Design a Unique ID Generator in Distributed Systems | `/chapters/unique-id-generator` |
 | Design a URL Shortener | `/chapters/url-shortener` |
+| Design a Notification System | `/chapters/notification-system` |
+| Design YouTube | `/chapters/youtube` |
+| Design Google Drive | `/chapters/google-drive` |
 
 ## Tech Stack
 

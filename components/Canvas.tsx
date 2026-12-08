@@ -2,12 +2,23 @@
 import { memo, useEffect } from 'react';
 import { ReactFlow, Background, BaseEdge, getBezierPath, Handle, Position, useNodesState, type NodeProps, type EdgeProps, type Node, type Edge } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Users, Globe, Network, Server, Database, Zap, Cloud, Layers, Braces, Cpu, Activity, Building2, Hash, MemoryStick, HardDrive, Calculator, UserRound, ClipboardList, ListChecks, Boxes, Share2, Bell, ShieldCheck, Gauge, Ban, Fingerprint, Clock, KeyRound, Filter, PaintBucket, Link2, Globe2, Diamond, Table2, CircleDot } from 'lucide-react';
+import { Users, Globe, Network, Server, Database, Zap, Cloud, Layers, Braces, Cpu, Activity, Building2, Hash, MemoryStick, HardDrive, Calculator, UserRound, ClipboardList, ListChecks, Boxes, Share2, Bell, ShieldCheck, Gauge, Ban, Fingerprint, Clock, KeyRound, Filter, PaintBucket, Link2, Globe2, Diamond, Table2, CircleDot,
+  FileText, FileCode2, Sprout, Split, Shuffle, Bot, Image, Eye, Bug, MonitorPlay,
+  Smartphone, Laptop, Flame, MessageSquareText, Mail, ScrollText, ChartColumn, Circle, LayoutTemplate, MessageSquare, Inbox, Radio, Compass,
+  Archive, Snowflake, Folder, Lock, Blocks, Shrink, Tablet, History, Copy,
+  CaseLower, Search, Map as MapIcon, Languages, TrendingUp, Monitor,
+  Tv, Film, Clapperboard, Upload, Workflow, Stamp, GitMerge } from 'lucide-react';
 import { RING_PX, type RingSpec, type RingTone } from '@/content/types';
 
 const icons: Record<string, any> = { user:Users, dns:Globe, lb:Network, server:Server, db:Database, cache:Zap, cdn:Cloud, queue:Layers, nosql:Braces, worker:Cpu, tools:Activity, dc:Building2, hash:Hash, memory:MemoryStick, disk:HardDrive, calc:Calculator,
   person:UserRound, doc:ClipboardList, step:ListChecks, service:Boxes, graph:Share2, bell:Bell, shield:ShieldCheck, gauge:Gauge, drop:Ban, id:Fingerprint, clock:Clock, key:KeyRound, filter:Filter, bucket:PaintBucket,
-  link:Link2, site:Globe2, decision:Diamond, table:Table2, start:CircleDot };
+  link:Link2, site:Globe2, decision:Diamond, table:Table2, start:CircleDot,
+  page:FileText, parser:FileCode2, seed:Sprout, router:Split, selector:Shuffle, bot:Bot, image:Image, eye:Eye, trap:Bug, render:MonitorPlay,
+  phone:Smartphone, laptop:Laptop, apns:Cloud, fcm:Flame, smsgw:MessageSquareText, mailgw:Mail, log:ScrollText, analytics:ChartColumn, state:Circle, template:LayoutTemplate,
+  chat:MessageSquare, inbox:Inbox, presence:Radio, discovery:Compass,
+  storage:Archive, cold:Snowflake, folder:Folder, lock:Lock, block:Blocks, compress:Shrink, tablet:Tablet, versions:History, dup:Copy,
+  trie:CaseLower, query:Search, map:MapIcon, lang:Languages, trend:TrendingUp, browser:Monitor,
+  tv:Tv, film:Film, video:Clapperboard, upload:Upload, scheduler:Workflow, stamp:Stamp, merge:GitMerge };
 type D = { label:string; kind:string; dead:boolean; focus:boolean; hot:boolean; ring?:RingSpec };
 
 // ---------- Chapter 5: the hash ring, drawn like the book's figures ----------

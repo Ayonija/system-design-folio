@@ -15,7 +15,25 @@ export type Extra =
   | 'kv-pairs' | 'kv-size' | 'kv-single' | 'kv-cap' | 'kv-partition' | 'kv-ring' | 'kv-replicas' | 'kv-quorum' | 'kv-models' | 'kv-conflict'
   | 'kv-vclock' | 'kv-gossip' | 'kv-sloppy' | 'kv-merkle' | 'kv-multidc' | 'kv-nodes' | 'kv-write' | 'kv-read' | 'kv-summary' // chapter 6 widgets
   | 'url-scope' | 'url-estimate' | 'url-api' | 'url-hop' | 'url-codes' | 'url-fx' | 'url-table' | 'url-length' | 'url-collide' | 'url-bloom'
-  | 'url-base62' | 'url-compare' | 'url-shorten' | 'url-cache' | 'url-limit' | 'url-scale' | 'url-analytics' | 'url-recap'; // chapter 8 widgets
+  | 'url-base62' | 'url-compare' | 'url-shorten' | 'url-cache' | 'url-limit' | 'url-scale' | 'url-analytics' | 'url-recap' // chapter 8 widgets
+  | 'wc-crawl' | 'wc-scope' | 'wc-traits' | 'wc-estimate' | 'wc-design' | 'wc-seeds' | 'wc-fetch' | 'wc-parse' | 'wc-content' | 'wc-store' | 'wc-extract'
+  | 'wc-filter' | 'wc-seen' | 'wc-flow' | 'wc-bfs' | 'wc-polite' | 'wc-priority' | 'wc-frontier' | 'wc-fresh' | 'wc-fstore' | 'wc-robots' | 'wc-dist'
+  | 'wc-dns' | 'wc-local' | 'wc-timeout' | 'wc-ring' | 'wc-state' | 'wc-extend' | 'wc-problems' | 'wc-render' | 'wc-wrapup' | 'wc-recap' // chapter 9 widgets
+  | 'nt-formats' | 'nt-scope' | 'nt-estimate' | 'nt-ios' | 'nt-channels' | 'nt-providers' | 'nt-contact' | 'nt-initial' | 'nt-improve' | 'nt-api' | 'nt-queues'
+  | 'nt-flow' | 'nt-log' | 'nt-dedupe' | 'nt-template' | 'nt-settings' | 'nt-limit' | 'nt-retry' | 'nt-security' | 'nt-monitor' | 'nt-tracking' | 'nt-updated' | 'nt-recap' // chapter 10 widgets
+  | 'nf-feed' | 'nf-scope' | 'nf-estimate' | 'nf-api' | 'nf-publish' | 'nf-build' | 'nf-pubdeep' | 'nf-web' | 'nf-push' | 'nf-pull' | 'nf-hybrid'
+  | 'nf-fanout' | 'nf-graph' | 'nf-filter' | 'nf-queue' | 'nf-feedcache' | 'nf-retrieve' | 'nf-cache' | 'nf-db' | 'nf-other' | 'nf-recap' // chapter 11 widgets
+  | 'cs-apps' | 'cs-scope' | 'cs-estimate' | 'cs-relay' | 'cs-http' | 'cs-poll' | 'cs-longpoll' | 'cs-ws' | 'cs-wsboth' | 'cs-categories' | 'cs-single' | 'cs-hld'
+  | 'cs-storage' | 'cs-table' | 'cs-gtable' | 'cs-msgid' | 'cs-discovery' | 'cs-flow' | 'cs-sync' | 'cs-group' | 'cs-inbox' | 'cs-login' | 'cs-logout'
+  | 'cs-heartbeat' | 'cs-fanout' | 'cs-wrapup' | 'cs-failover' | 'cs-recap' // chapter 12 widgets
+  | 'ac-intro' | 'ac-scope' | 'ac-reqs' | 'ac-estimate' | 'ac-hld' | 'ac-gather' | 'ac-query' | 'ac-trie' | 'ac-freq' | 'ac-topk' | 'ac-limit' | 'ac-cache' | 'ac-pipeline'
+  | 'ac-logs' | 'ac-triedb' | 'ac-qservice' | 'ac-browser' | 'ac-sampling' | 'ac-update' | 'ac-filter' | 'ac-shard' | 'ac-shardmap' | 'ac-lang' | 'ac-country' | 'ac-trending' | 'ac-recap' // chapter 13 widgets
+  | 'gd-drive' | 'gd-scope' | 'gd-nfr' | 'gd-estimate' | 'gd-single' | 'gd-upapi' | 'gd-readapi' | 'gd-full' | 'gd-shard' | 'gd-s3' | 'gd-decouple'
+  | 'gd-conflict' | 'gd-hld' | 'gd-block' | 'gd-delta' | 'gd-consistency' | 'gd-schema' | 'gd-upload' | 'gd-download' | 'gd-notify' | 'gd-dedupe'
+  | 'gd-versions' | 'gd-cold' | 'gd-failover' | 'gd-reconnect' | 'gd-direct' | 'gd-presence' | 'gd-recap' // chapter 15 widgets
+  | 'yt-home' | 'yt-scope' | 'yt-estimate' | 'yt-cdncost' | 'yt-hld' | 'yt-parts' | 'yt-flowa' | 'yt-flowb' | 'yt-stream' | 'yt-protocols' | 'yt-edge' | 'yt-raw'
+  | 'yt-codec' | 'yt-dag' | 'yt-ladder' | 'yt-abr' | 'yt-arch' | 'yt-gop' | 'yt-config' | 'yt-sched' | 'yt-resmgr' | 'yt-workers' | 'yt-temp' | 'yt-output'
+  | 'yt-chunks' | 'yt-centers' | 'yt-queues' | 'yt-presign' | 'yt-protect' | 'yt-longtail' | 'yt-saving' | 'yt-errors' | 'yt-wrapup' | 'yt-recap'; // chapter 14 widgets
 export type Stage = { id:string; name:string; title:string; points:string[]; pros:string[]; cons:string[]; nodes:N[]; edges:E[];
   kill?:Record<string,[boolean,string]>; focus?:string[]; mult?:number; extra?:Extra;
   /** Optional: traffic slider maximum (req/s). Default 6,000, as in chapter 1. */

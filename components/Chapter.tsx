@@ -1,6 +1,9 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import type { Node, Edge } from '@xyflow/react';
+import { nextChapter, prevChapter, chapterHref } from '@/lib/chapters';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, ReferenceDot, CartesianGrid, Legend } from 'recharts';
 import { Canvas } from './Canvas';
 import { stages as chapter1 } from '@/content/chapter1';
@@ -13,6 +16,13 @@ import { chapter7Sandbox, W7_0, type W7 } from './chapter7/sandbox';
 import { chapter5Sandbox, W5_0, type W5 } from './chapter5/sandbox';
 import { chapter6Sandbox, W6_0, type W6 } from './chapter6/sandbox';
 import { chapter8Sandbox, W8_0, type W8 } from './chapter8/sandbox';
+import { chapter9Sandbox, W9_0, type W9 } from './chapter9/sandbox';
+import { chapter10Sandbox, W10_0, type W10 } from './chapter10/sandbox';
+import { chapter11Sandbox, W11_0, type W11 } from './chapter11/sandbox';
+import { chapter12Sandbox, W12_0, type W12 } from './chapter12/sandbox';
+import { chapter15Sandbox, W15_0, type W15 } from './chapter15/sandbox';
+import { chapter13Sandbox, W13_0, type W13 } from './chapter13/sandbox';
+import { chapter14Sandbox, W14_0, type W14 } from './chapter14/sandbox';
 
 const DEFAULT_LOAD_MAX = 6000; // chapter 1 traffic slider range
 const kfmt = (v:number) => v >= 1000 ? `${v / 1000}k` : `${v}`;
@@ -34,8 +44,42 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
   const set6 = <K extends keyof W6>(k:K, v:W6[K]) => setW6(p => ({ ...p, [k]:v }));
   const [w8, setW8] = useState<W8>(W8_0);
   const set8 = <K extends keyof W8>(k:K, v:W8[K]) => setW8(p => ({ ...p, [k]:v }));
+  const [w9, setW9] = useState<W9>(W9_0);
+  const set9 = <K extends keyof W9>(k:K, v:W9[K]) => setW9(p => ({ ...p, [k]:v }));
+  const [w10, setW10] = useState<W10>(W10_0);
+  const set10 = <K extends keyof W10>(k:K, v:W10[K]) => setW10(p => ({ ...p, [k]:v }));
+  const [w11, setW11] = useState<W11>(W11_0);
+  const set11 = <K extends keyof W11>(k:K, v:W11[K]) => setW11(p => ({ ...p, [k]:v }));
+  const [w12, setW12] = useState<W12>(W12_0);
+  const set12 = <K extends keyof W12>(k:K, v:W12[K]) => setW12(p => ({ ...p, [k]:v }));
+  const [w13, setW13] = useState<W13>(W13_0);
+  const set13 = <K extends keyof W13>(k:K, v:W13[K]) => setW13(p => ({ ...p, [k]:v }));
+  const [w14, setW14] = useState<W14>(W14_0);
+  const set14 = <K extends keyof W14>(k:K, v:W14[K]) => setW14(p => ({ ...p, [k]:v }));
+  const [w15, setW15] = useState<W15>(W15_0);
+  const set15 = <K extends keyof W15>(k:K, v:W15[K]) => setW15(p => ({ ...p, [k]:v }));
   const s = stages[i];
   useEffect(() => { setDead([]); if (s.loadInit) setLoad(s.loadInit); }, [i]); // eslint-disable-line
+  // On the last stage, "Next" leads to the next chapter (or back to the chapter list after the last one).
+  const router = useRouter(); const pathname = usePathname();
+  const last = i === stages.length - 1;
+  const nextCh = nextChapter(pathname ?? '');
+  const nextHref = nextCh ? chapterHref(nextCh.slug) : '/';
+  // On the first stage, "Previous" leads to the previous chapter (none on chapter 1).
+  const first = i === 0;
+  const prevCh = prevChapter(pathname ?? '');
+  const prevHref = prevCh ? chapterHref(prevCh.slug) : null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return; // sliders and fields keep their arrow keys
+      if (e.key === 'ArrowLeft') { if (!first) { e.preventDefault(); setI(i - 1); } else if (prevHref) { e.preventDefault(); router.push(prevHref); } }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); if (last) router.push(nextHref); else setI(i + 1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [i, first, last, prevHref, nextHref, router]);
   const jump = (x:Extra) => { const k = stages.findIndex(st => st.extra === x); if (k >= 0) setI(k); };
 
   const box = s.extra ? (chapter2Sandbox({ extra:s.extra, w, set, dead, hit, setHit, jump })
@@ -44,7 +88,14 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
     ?? chapter7Sandbox({ extra:s.extra, w:w7, set:set7, dead, load })
     ?? chapter5Sandbox({ extra:s.extra, w:w5, set:set5, dead, hit, setHit, load })
     ?? chapter6Sandbox({ extra:s.extra, w:w6, set:set6, dead, load, setLoad, loadMax:s.loadMax ?? DEFAULT_LOAD_MAX, jump })
-    ?? chapter8Sandbox({ extra:s.extra, w:w8, set:set8, dead, load, hit, setHit })) : null;
+    ?? chapter8Sandbox({ extra:s.extra, w:w8, set:set8, dead, load, hit, setHit })
+    ?? chapter9Sandbox({ extra:s.extra, w:w9, set:set9, dead, load })
+    ?? chapter10Sandbox({ extra:s.extra, w:w10, set:set10, dead, load })
+    ?? chapter11Sandbox({ extra:s.extra, w:w11, set:set11, dead, load })
+    ?? chapter12Sandbox({ extra:s.extra, w:w12, set:set12, dead, load })
+    ?? chapter13Sandbox({ extra:s.extra, w:w13, set:set13, dead, load })
+    ?? chapter14Sandbox({ extra:s.extra, w:w14, set:set14, dead, load })
+    ?? chapter15Sandbox({ extra:s.extra, w:w15, set:set15, dead, load, jump })) : null;
   const kill = box?.kill ?? s.kill;
   const synced = box?.syncLoad ?? null;
   useEffect(() => { if (synced !== null) setLoad(synced); }, [synced, i]);
@@ -103,8 +154,14 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
             <div><h2 className="mb-2 font-serif text-lg text-bad">Trade-offs</h2>{s.cons.map(p => <div key={p} className="mb-1.5 border-l-4 border-bad/70 bg-bad/5 px-3 py-1.5 text-sm">{p}</div>)}</div>
           </div>)}
         <div className="mt-10 flex justify-between text-sm">
-          <button disabled={i === 0} onClick={() => setI(i - 1)} className="rounded border border-line px-4 py-2 disabled:opacity-30">Previous</button>
-          <button disabled={i === stages.length - 1} onClick={() => setI(i + 1)} className="rounded bg-accent px-4 py-2 text-white disabled:opacity-30">Next stage</button>
+          {!first
+            ? <button onClick={() => setI(i - 1)} title="Previous (←)" className="rounded border border-line px-4 py-2">Previous</button>
+            : prevCh && prevHref
+              ? <Link href={prevHref} title="Previous (←)" className="rounded border border-line px-4 py-2">Previous: Chapter {prevCh.num}</Link>
+              : <span />}
+          {last
+            ? <Link href={nextHref} title="Next (→)" className="rounded bg-accent px-4 py-2 text-white">{nextCh ? `Next: Chapter ${nextCh.num}` : 'All chapters'}</Link>
+            : <button onClick={() => setI(i + 1)} title="Next (→)" className="rounded bg-accent px-4 py-2 text-white">Next stage</button>}
         </div>
       </section>
 
