@@ -3601,3 +3601,575 @@ export const nfDiurnal = (peakRps:number, capRps:number) => Array.from({ length:
   const q = avg * (0.4 + 1.6 * s);
   return { h, qps:Math.round(q), ms:capRps > 0 ? roundMs(latencyMs(q, capRps)) : null, cap:Math.round(capRps) };
 });
+
+// ---------- Chapter 16: decisions around databases ----------
+// Sources are seven ByteByteGo videos, not book pages. "[n] m:ss" cites video n at that timestamp:
+// [1] How to choose the right database, [2] The secret sauce behind NoSQL: LSM tree, [3] Why is single-threaded Redis so fast?,
+// [4] 8 key data structures that power modern databases, [5] Secret to optimizing SQL queries: the SQL execution order, [6] ACID properties, [7] Roadmap for learning SQL.
+// The videos give almost no numbers, so nearly every constant below is an assumption, chosen to make each trade-off visible. None is a benchmark.
+
+export const CH16 = {
+  // ---- [1] Choosing a database ----
+  /** Assumption (house default MODEL.dbQpsPerNode): the current database node serves 5,000 queries/s while its working set fits in memory. */
+  dbQps: MODEL.dbQpsPerNode,
+  /** Assumption: unloaded time of a query served from memory, ms: one data-center round trip (0.5 ms, book ch. 2 Table 2-2) plus the work. */
+  memQueryMs: 1,
+  /** Assumption: a query that misses memory and goes to disk costs 10× one served from memory. Drives the p95 symptom of [1] 0:54. */
+  diskPenalty: 10,
+  /** Assumption: the untuned buffer pool (working set memory) takes 50% of RAM; tuning the knob raises it to 75% ([1] 1:35). */
+  bufferUntuned: 0.5, bufferTuned: 0.75,
+  /** Assumption: a better compaction strategy frees 15% of capacity, garbage collection tuning 10% ([1] 1:35). */
+  compactionGain: 0.15, gcGain: 0.1,
+  /** Assumption: traffic grows 8% a month, for the runway chart ([1] 2:12, "a few more months of runway"). */
+  growthPct: 8,
+  /** Assumption: server RAM and working set for the headroom demo, GB. The working set starts larger than the untuned buffer pool. */
+  ramGB: 64, wsGB: 48,
+  /** Assumption: 80% of queries are reads. */
+  readPct: 80,
+  /** Assumption: the p95 jumps to disk time once more than 5% of queries miss memory (that is what a 95th percentile means). */
+  p95Miss: 0.05,
+  /** Number of simulated requests per candidate in the shoot-out ([1] 5:17). */
+  benchSamples: 2000,
+
+  // ---- [2] LSM tree ----
+  /** Assumption: SSD random write IOPS for 4 KB pages. */
+  ssdIops: 20_000,
+  /** Assumption: a B-tree insert rewrites about 2 pages (the leaf, sometimes a parent) with random IO ([2] 0:52). */
+  btreePagesPerWrite: 2,
+  /** Assumption: page size, bytes (common B-tree page size). */
+  pageBytes: 4096,
+  /** Assumption: SSD sequential write bandwidth, MB/s ([2] 1:30: SSTable writes are sequential IO). */
+  seqMBps: 400,
+  /** Assumption: one key-value record, bytes. */
+  recordBytes: 1000,
+  /** Leveled compaction: each level is 10× the one above (LevelDB and Cassandra LCS default fanout) ([2] 5:25: "exponentially larger"). */
+  fanout: 10,
+  /** Size-tiered compaction merges 4 similar-sized SSTables at a time (Cassandra STCS default min_threshold). */
+  tierRuns: 4,
+  /** Assumption: memtable flush size, MB. */
+  memtableMB: 64,
+  /** Assumption: data held by one node, GB, for the level count. */
+  dataGB: 100,
+  /** Assumption: 1,000 disk blocks per SSTable, so a binary search on disk without the summary table reads log2(1000) ≈ 10 blocks ([2] 6:15). */
+  blocksPerTable: 1000,
+  /** Bloom filter: 10 bits per key, 7 hash functions → about 0.8% false positives (same as chapter 6, CH6.bloomBitsPerKey) ([2] 6:43). */
+  bloomBits: 10, bloomK: 7,
+  /** LevelDB defaults: writes slow down at 8 level-0 files and stop at 12. This is how a mistuned compaction starves writes ([2] 5:34). */
+  l0Slowdown: 8, l0Stop: 12,
+  /** Assumption: level-0 files present in a healthy system. */
+  l0Healthy: 4,
+  /** Toy LSM in the sandbox: each level holds 3× the previous one, so levels grow visibly with a handful of keys. */
+  demoFanout: 3,
+
+  // ---- [3] Redis ----
+  /** Assumption: one Redis command costs about 10 µs of CPU including the socket read and write → about 100,000 ops/s per instance (redis.io benchmarks are of that order). */
+  redisCmdUs: 10,
+  /** Assumption: select/poll scan every watched socket on each wakeup, about 30 ns per socket ([3] 2:06). */
+  fdScanNs: 30,
+  /** Assumption: about 10 sockets are ready per wakeup under load. */
+  readyPerWake: 10,
+  /** select() can watch at most FD_SETSIZE = 1,024 sockets (glibc). */
+  selectMaxFds: 1024,
+  /** Assumption: Universal Scalability Law for a lock-based multi-threaded design: contention σ and coherency κ ([3] 1:18). */
+  uslSigma: 0.08, uslKappa: 0.01,
+  /** Assumption: cores in one server ([3] 2:32). */
+  cores: 16,
+  /** Assumption: dataset and RAM for the memory demo, GB ([3] 0:44: the dataset cannot be larger than memory). */
+  redisRamGB: 32, redisDataGB: 20,
+
+  // ---- [4] Data structures ----
+  /** Book ch. 2 Table 2-2: a main memory reference is 100 ns. One pointer-chasing step costs one reference. */
+  stepNs: 100,
+  /** Assumption: fixed per-query work (parsing, network buffers), in steps. */
+  queryOverheadSteps: 20,
+  /** Assumption: a B+ tree node holds about 100 keys (one page) ([4] 2:32). */
+  btreeFanout: 100,
+  /** Assumption: an R-tree node holds about 50 rectangles. */
+  rtreeFanout: 50,
+  /** Assumption: a search word appears in 0.1% of documents. */
+  postingShare: 0.001,
+  /** Assumption: suffix tree query pattern length, characters. */
+  patternLen: 5,
+
+  // ---- [5] SQL execution order ----
+  /** Assumption: one database server processes about 100 million rows a second across its cores (scan, join, filter, group). */
+  rowsPerSec: 1e8,
+  /** Assumption: an index lookup visits about log100(n) pages and each random page visit costs as much as 100 rows of sequential scan. */
+  indexTouchRows: 100,
+  /** Assumption: descending a B-tree to the start of a range costs about 300 row-equivalents (3 levels × CH16.indexTouchRows). */
+  btreeSeekRows: 300,
+  /** Assumption: fetching the table row behind an index entry (a random page, mostly cached) costs 2 row-equivalents ([5] 4:03: covering indexes avoid it). */
+  lookupRows: 2,
+  /** Assumption: evaluating a function such as YEAR() on a row adds a quarter of a row-equivalent ([5] 2:57). */
+  fnRows: 0.25,
+
+  // ---- [6] ACID ----
+  /** Assumption: an fsync of the write-ahead log on SSD, ms ([6] 4:08). */
+  fsyncMs: 1,
+  /** Book ch. 2 Table 2-2: round trip within the same data center, 0.5 ms. Used for synchronous replication ([6] 4:17). */
+  dcRttMs: 0.5,
+  /** Assumption: 20% of transactions touch rows another running transaction also touches. */
+  contentionPct: 20,
+  /** Assumption: share of conflicting transactions that must wait or retry at each isolation level ([6] 1:49–2:11). */
+  isoBlock: { ru:0, rc:0.25, rr:0.5, ser:1 } as Record<'ru'|'rc'|'rr'|'ser', number>,
+  /** Assumption: a transaction that waits or retries costs 5× a normal one. */
+  blockCost: 5,
+} as const;
+
+// ---- [1] Headroom before migrating ----
+
+export type Headroom = { load:number; readPct:number; ramGB:number; wsGB:number; buffer:boolean; compaction:boolean; gc:boolean;
+  cache:boolean; hitPct:number; replicas:number; shards:number };
+/** The current database with the fixes of [1] 1:12–2:21 applied. Capacity is in total queries/s at the current read/write mix. */
+export function headroom(o:Headroom) {
+  const pool = o.ramGB * (o.buffer ? CH16.bufferTuned : CH16.bufferUntuned);
+  const memHit = Math.min(1, pool / Math.max(o.wsGB, 0.001));
+  const cost = memHit + (1 - memHit) * CH16.diskPenalty;              // relative cost of one query
+  const tune = 1 + (o.compaction ? CH16.compactionGain : 0) + (o.gc ? CH16.gcGain : 0);
+  const nodeCap = CH16.dbQps * tune / cost;
+  const r = o.readPct / 100, miss = o.cache ? 1 - o.hitPct / 100 : 1;
+  // Per query: writes go to the primary and are replayed on every replica; reads that miss the cache split across primary and replicas.
+  const perQueryOnPrimary = ((1 - r) + r * miss / (o.replicas + 1)) / o.shards;
+  const cap = nodeCap / perQueryOnPrimary;
+  const util = o.load / cap;
+  const baseMs = CH16.memQueryMs * cost;
+  const q = 1 / (1 - Math.min(util, MODEL.maxUtilization));
+  const p95Ms = (1 - memHit > CH16.p95Miss ? CH16.memQueryMs * CH16.diskPenalty : CH16.memQueryMs) * q;
+  return { pool, memHit, nodeCap, cap, util, baseMs, p95Ms, dbReads:o.load * r * miss, writes:o.load * (1 - r) };
+}
+export const HEADROOM_BASE = (load:number): Headroom => ({ load, readPct:CH16.readPct, ramGB:CH16.ramGB, wsGB:CH16.wsGB, buffer:false, compaction:false, gc:false, cache:false, hitPct:80, replicas:0, shards:1 });
+/** Months until traffic growing g% a month reaches capacity. */
+export const runwayMonths = (load:number, cap:number, growthPct:number = CH16.growthPct) => cap <= load ? 0 : Math.log(cap / load) / Math.log(1 + growthPct / 100);
+export function runwaySeries(load:number, capNow:number, capFixed:number, growthPct:number = CH16.growthPct) {
+  return Array.from({ length:25 }, (_, m) => ({ m, traffic:Math.round(load * (1 + growthPct / 100) ** m), before:Math.round(capNow), after:Math.round(capFixed) }));
+}
+
+// ---- [1] Read the fine print ----
+
+export type Cand = 'rel'|'nosql'|'shiny';
+export type Crit = 'proven'|'talent'|'txn'|'model'|'scale';
+export const CH16_CRITS: { id:Crit; name:string }[] = [
+  { id:'proven', name:'Battle tested, years in production' }, { id:'talent', name:'Ready market of administrators and developers' },
+  { id:'txn', name:'Transactional guarantees' }, { id:'model', name:'Data modeling flexibility' }, { id:'scale', name:'Horizontal scalability' },
+];
+/** Illustrative scores, 0–5, for three generic candidates ([1] 2:49–4:45). `scaleFine` is the scale score after reading the Limits page. */
+export const CH16_CANDS: Record<Cand, { name:string; claim:string; fine:string[]; scores:Record<Crit, number>; scaleFine:number }> = {
+  rel:{ name:'Battle-tested relational', claim:'Decades in production, SQL, full transactions.',
+    fine:['Writes go to one primary: scaling writes out means sharding by hand.', 'Joins and transactions get harder once data is sharded.'],
+    scores:{ proven:5, talent:5, txn:5, model:5, scale:2 }, scaleFine:2 },
+  nosql:{ name:'Mature NoSQL', claim:'Near-linear horizontal scalability.',
+    fine:['Transactional guarantees are eliminated or limited.', 'No queries across data entities.', 'Data is denormalized: the same data is stored in many collections, one per access pattern.'],
+    scores:{ proven:4, talent:4, txn:1, model:2, scale:5 }, scaleFine:5 },
+  shiny:{ name:'New and shiny', claim:'Infinite, effortless horizontal scalability.',
+    fine:['Limits page: a cluster size cap and a per-partition throughput cap.', 'FAQ: cross-region writes are last-writer-wins.', 'Few experienced administrators to hire.', 'Open issues on data loss during network partitions.'],
+    scores:{ proven:1, talent:1, txn:3, model:3, scale:5 }, scaleFine:2 },
+};
+/** Assumption: criterion weights by industry posture ([1] 3:04: banking and finance are more conservative). */
+export const CH16_WEIGHTS: Record<'startup'|'bank', Record<Crit, number>> = {
+  startup:{ proven:2, talent:2, txn:2, model:2, scale:3 },
+  bank:{ proven:4, talent:3, txn:5, model:3, scale:1 },
+};
+export function candScore(c:Cand, posture:'startup'|'bank', readLimits:boolean) {
+  const d = CH16_CANDS[c], w = CH16_WEIGHTS[posture];
+  const s = CH16_CRITS.reduce((a, k) => a + w[k.id] * (k.id === 'scale' && readLimits ? d.scaleFine : d.scores[k.id]), 0);
+  const max = CH16_CRITS.reduce((a, k) => a + w[k.id] * 5, 0);
+  return Math.round(s / max * 100);
+}
+/** Illustrative cluster cap of the new database, from its Limits page. */
+export const CH16_SHINY_MAX_NODES = 5;
+/** Capacity of each candidate with n nodes, queries/s. Relational: one write primary, reads spread on replicas. NoSQL: 90% scaling efficiency (assumption). */
+export function candCap(c:Cand, nodes:number, readLimits:boolean, readPct:number = CH16.readPct) {
+  const r = readPct / 100;
+  if (c === 'rel') return CH16.dbQps / ((1 - r) + r / nodes);
+  if (c === 'nosql') return CH16.dbQps * (1 + (nodes - 1) * 0.9);
+  return CH16.dbQps * (readLimits ? Math.min(nodes, CH16_SHINY_MAX_NODES) : nodes);
+}
+export const candCapSeries = (readLimits:boolean) => Array.from({ length:12 }, (_, k) => ({ nodes:k + 1,
+  rel:Math.round(candCap('rel', k + 1, readLimits)), nosql:Math.round(candCap('nosql', k + 1, readLimits)), shiny:Math.round(candCap('shiny', k + 1, readLimits)) }));
+
+// ---- [1] Shoot-out: percentiles, not averages ----
+
+/** Deterministic PRNG (mulberry32) so every visit shows the same samples. */
+function mulberry32(seed:number) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+/** Two illustrative candidates: A is steady; B is faster on average and holds more load, but 1.5% of its requests stall (compaction or GC pauses). */
+export const CH16_BENCH = {
+  a:{ name:'Candidate A', medianMs:4, sigma:0.35, tailPct:0.2, tailMs:30, nodeQps:4000 },
+  b:{ name:'Candidate B', medianMs:2, sigma:0.3, tailPct:1.5, tailMs:60, nodeQps:6000 },
+} as const;
+export const CH16_BENCH_NODES = 3;
+function benchSamples(c:'a'|'b') {
+  const p = CH16_BENCH[c], rnd = mulberry32(c === 'a' ? 16 : 61);
+  // Exactly tailPct% of samples stall, spread evenly through the run (every k-th request), so the tail share is the stated one.
+  const every = 100 / p.tailPct;
+  return Array.from({ length:CH16.benchSamples }, (_, i) => {
+    const u1 = Math.max(rnd(), 1e-9), u2 = rnd(), z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    const v = p.medianMs * Math.exp(p.sigma * z);
+    return Math.floor((i + 1) / every) > Math.floor(i / every) ? v + p.tailMs : v;
+  }).sort((x, y) => x - y);
+}
+const BENCH = { a:benchSamples('a'), b:benchSamples('b') };
+const pct16 = (s:number[], p:number) => s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))];
+/** Cluster capacity: CH16_BENCH_NODES nodes, minus the ones failed over. */
+export const benchCap = (c:'a'|'b', deadNodes = 0) => CH16_BENCH[c].nodeQps * Math.max(0, CH16_BENCH_NODES - deadNodes);
+/** Average and percentiles at a load: every sample is stretched by the queueing factor 1 ÷ (1 − utilization). */
+export function benchStats(c:'a'|'b', load:number, deadNodes = 0) {
+  const cap = benchCap(c, deadNodes), q = cap > 0 ? 1 / (1 - Math.min(load / cap, MODEL.maxUtilization)) : Infinity, s = BENCH[c];
+  const avg = s.reduce((a, v) => a + v, 0) / s.length;
+  return { cap, avg:avg * q, p50:pct16(s, 50) * q, p95:pct16(s, 95) * q, p99:pct16(s, 99) * q, max:s[s.length - 1] * q };
+}
+/** Histogram of the unloaded samples, 2 ms buckets up to 70 ms. */
+export function benchHistogram() {
+  // Empty buckets are null, not 0: the chart draws counts on a log axis.
+  const count = (s:number[], k:number) => s.filter(v => v >= k * 2 && v < k * 2 + 2).length || null;
+  return Array.from({ length:36 }, (_, k) => ({ ms:k * 2, a:count(BENCH.a, k), b:count(BENCH.b, k) }));
+}
+export const benchSeries = (max:number) => Array.from({ length:13 }, (_, k) => { const load = Math.round(max * k / 12);
+  return { load, a:+benchStats('a', load).p99.toFixed(1), b:+benchStats('b', load).p99.toFixed(1) }; });
+
+// ---- [2] LSM tree: the toy engine in the sandbox ----
+
+export type Row16 = [string, string|null];          // null = tombstone
+export type Sst = { id:number; rows:Row16[] };
+export type Lsm = { mem:Row16[]; levels:Sst[][]; next:number; log:string[] };
+export const LSM_KEYS = ['apple', 'banana', 'cherry', 'date', 'fig', 'grape', 'kiwi', 'lemon', 'mango'];
+export const LSM0:Lsm = { mem:[], levels:[[], [], []], next:1, log:[] };
+const upsert = (rows:Row16[], k:string, v:string|null):Row16[] => [...rows.filter(r => r[0] !== k), [k, v] as Row16].sort((a, b) => a[0] < b[0] ? -1 : 1);
+const withLog = (t:Lsm, line:string):Lsm => ({ ...t, log:[line, ...t.log].slice(0, 6) });
+/** Memtable to an immutable SSTable, the newest segment of level 0 ([2] 1:22). */
+export function lsmFlush(t:Lsm):Lsm {
+  if (!t.mem.length) return t;
+  const sst = { id:t.next, rows:t.mem };
+  return withLog({ ...t, mem:[], levels:[[sst, ...t.levels[0]], ...t.levels.slice(1)], next:t.next + 1 }, `Flushed the memtable to SSTable ${sst.id} with ${sst.rows.length} sorted keys (sequential write).`);
+}
+/** Put, update or delete (v = null writes a tombstone, [2] 2:28). Flushes when the memtable reaches its size limit. */
+export function lsmWrite(t:Lsm, k:string, v:string|null, memLimit:number):Lsm {
+  const t2 = withLog({ ...t, mem:upsert(t.mem, k, v) }, v === null ? `Delete ${k}: tombstone added to the memtable.` : `Put ${k} = ${v} in the memtable.`);
+  return t2.mem.length >= memLimit ? lsmFlush(t2) : t2;
+}
+/** Merge sorted runs, newest first: the newest entry for each key wins (as in the merge step of mergesort, [2] 3:53). */
+function mergeRuns(runs:Sst[], dropTombstones:boolean) {
+  const seen = new Map<string, string|null>(); let outdated = 0;
+  runs.forEach(r => r.rows.forEach(([k, v]) => { if (seen.has(k)) outdated++; else seen.set(k, v); }));
+  const all = [...seen.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1) as Row16[];
+  const rows = dropTombstones ? all.filter(r => r[1] !== null) : all;
+  return { rows, outdated, tombstones:all.length - rows.length };
+}
+/** Level i ≥ 1 holds at most memLimit × demoFanout^i keys. */
+export const lsmLevelCap = (i:number, memLimit:number) => memLimit * CH16.demoFanout ** i;
+/** Compaction: merge level 0 into level 1; if level 1 overflows, merge it into level 2. Tombstones drop only in the last level holding data. */
+export function lsmCompact(t:Lsm, memLimit:number):Lsm {
+  if (!t.levels[0].length && !(t.levels[1][0]?.rows.length > lsmLevelCap(1, memLimit))) return withLog(t, 'Nothing to compact: level 0 is empty.');
+  let levels = t.levels.map(l => [...l]), next = t.next, msgs:string[] = [];
+  const into = (src:Sst[], lvl:number) => {
+    const bottom = levels.slice(lvl + 1).every(l => l.length === 0);
+    const m = mergeRuns([...src, ...levels[lvl]], bottom);
+    levels[lvl] = m.rows.length ? [{ id:next++, rows:m.rows }] : [];
+    msgs.push(`merged ${src.length} table${src.length > 1 ? 's' : ''} into level ${lvl}: ${m.outdated} outdated entr${m.outdated === 1 ? 'y' : 'ies'} discarded${m.tombstones ? `, ${m.tombstones} tombstone${m.tombstones > 1 ? 's' : ''} purged` : ''}`);
+  };
+  if (levels[0].length) { const src = levels[0]; levels[0] = []; into(src, 1); }
+  if ((levels[1][0]?.rows.length ?? 0) > lsmLevelCap(1, memLimit)) { const src = levels[1]; levels[1] = []; into(src, 2); }
+  return withLog({ ...t, levels, next }, `Compaction ${msgs.join('; then ')}.`);
+}
+export type LsmStep = { where:string; outcome:'found'|'tombstone'|'miss'|'range'|'bloom'|'fp'; blocks:number };
+/** Read path ([2] 2:46): memtable, then each SSTable newest first. Summary table skips tables whose key range excludes the key ([2] 6:15);
+ *  the Bloom filter skips tables that certainly lack it ([2] 6:43). Without the summary table, a binary search on disk reads ⌈log2(rows)⌉ blocks. */
+export function lsmGet(t:Lsm, k:string, o:{ summary:boolean; bloom:boolean }) {
+  const steps:LsmStep[] = []; const memHit = t.mem.find(r => r[0] === k);
+  if (memHit) return { steps:[{ where:'Memtable', outcome:memHit[1] === null ? 'tombstone' : 'found', blocks:0 } as LsmStep], value:memHit[1], blocks:0 };
+  steps.push({ where:'Memtable', outcome:'miss', blocks:0 });
+  const fp = bloomFp(CH16.bloomBits, CH16.bloomK);
+  for (let lvl = 0; lvl < t.levels.length; lvl++) for (const s of t.levels[lvl]) {
+    const where = `L${lvl} · SSTable ${s.id}`, row = s.rows.find(r => r[0] === k);
+    const lo = s.rows[0]?.[0], hi = s.rows[s.rows.length - 1]?.[0];
+    if (o.summary && (k < lo || k > hi)) { steps.push({ where, outcome:'range', blocks:0 }); continue; }
+    if (o.bloom && !row) { const falsePos = (hash32(`${s.id}:${k}`) % 10000) / 10000 < fp;
+      if (!falsePos) { steps.push({ where, outcome:'bloom', blocks:0 }); continue; } }
+    const blocks = o.summary ? 1 : Math.max(1, Math.ceil(Math.log2(s.rows.length + 1)));
+    if (row) { steps.push({ where, outcome:row[1] === null ? 'tombstone' : 'found', blocks }); const b = steps.reduce((a, x) => a + x.blocks, 0); return { steps, value:row[1], blocks:b }; }
+    steps.push({ where, outcome:o.bloom ? 'fp' : 'miss', blocks });
+  }
+  return { steps, value:undefined, blocks:steps.reduce((a, x) => a + x.blocks, 0) };
+}
+/** Disk blocks read to look up a key that does not exist, against the number of SSTables. */
+export const lsmReadSeries = () => Array.from({ length:20 }, (_, k) => { const s = k + 1;
+  return { s, none:s * Math.log2(CH16.blocksPerTable), summary:s, bloom:+(s * bloomFp(CH16.bloomBits, CH16.bloomK)).toFixed(3) }; });
+
+// ---- [2] Engines and compaction: write capacity of one node ----
+
+export type Compaction = 'tiered'|'leveled';
+/** Levels needed for `dataGB` when level 1 is fanout × memtable and each level is fanout× the last. */
+export const lsmLevels = (dataGB:number = CH16.dataGB) => Math.max(1, Math.ceil(Math.log(dataGB * 1000 / (CH16.fanout * CH16.memtableMB)) / Math.log(CH16.fanout)) + 1);
+/** Write, read and space amplification. Assumptions from the usual analysis: leveled rewrites each byte about fanout/2 times per level;
+ *  size-tiered about once per tier, but a lookup checks tierRuns tables per tier and a merge needs up to 2× the space. */
+export function lsmAmp(c:Compaction, levels:number = lsmLevels()) {
+  return c === 'leveled'
+    ? { wa:1 + levels * CH16.fanout / 2, ra:CH16.l0Healthy + levels, sa:1 + 1 / CH16.fanout }
+    : { wa:1 + levels, ra:CH16.tierRuns * levels, sa:2 };
+}
+const rawRecordsPerSec = () => CH16.seqMBps * 1e6 / CH16.recordBytes;
+/** B-tree inserts/s: random page writes. Pages per write grow once a record outgrows a page. */
+export const btreeWriteCap = (recordBytes:number = CH16.recordBytes) => CH16.ssdIops / (CH16.btreePagesPerWrite * Math.ceil(recordBytes / CH16.pageBytes));
+/** LSM inserts/s at the best compaction budget: the disk writes each record wa times, sequentially. */
+export const lsmWriteCap = (c:Compaction, recordBytes:number = CH16.recordBytes) => CH16.seqMBps * 1e6 / (recordBytes * lsmAmp(c).wa);
+export const engineSeries = () => [100, 250, 500, 1000, 2000, 4000, 8000, 16000].map(b => ({ size:b < 1000 ? `${b} B` : `${b / 1000} KB`,
+  btree:Math.round(btreeWriteCap(b)), leveled:Math.round(lsmWriteCap('leveled', b)), tiered:Math.round(lsmWriteCap('tiered', b)) }));
+/** Compaction gets `budgetPct` of disk bandwidth; user writes get the rest ([2] 5:25: compaction consumes a lot of I/O). */
+export function compactionBudget(c:Compaction, budgetPct:number, load:number) {
+  const raw = rawRecordsPerSec(), { wa, ra, sa } = lsmAmp(c), b = budgetPct / 100;
+  const fgCap = raw * (1 - b);                        // user writes the disk can still accept
+  const compCap = raw * b / Math.max(wa - 1, 1e-9);   // user writes compaction can keep up with
+  const cap = Math.min(fgCap, compCap);
+  const tablesPerMin = load > compCap ? (load - compCap) * CH16.recordBytes * 60 / (CH16.memtableMB * 1e6) : 0;
+  const minToStall = tablesPerMin > 0 ? (CH16.l0Stop - CH16.l0Healthy) / tablesPerMin : Infinity;
+  return { wa, ra, sa, fgCap, compCap, cap, tablesPerMin, minToStall, bound:fgCap < compCap ? 'writes' as const : 'compaction' as const };
+}
+export const compactionSeries = (c:Compaction) => Array.from({ length:21 }, (_, k) => { const p = k * 5, x = compactionBudget(c, p, 0);
+  return { p, fg:Math.round(x.fgCap), comp:Math.round(Math.min(x.compCap, rawRecordsPerSec())), cap:Math.round(x.cap) }; });
+
+// ---- [3] Redis ----
+
+export type Store16 = 'mem'|'ssd'|'hdd';
+/** Data access per command, ns, from book ch. 2 (2020 column): memory reference, SSD random read, disk seek. */
+export const storeNs = (s:Store16) => s === 'mem' ? op('mem', 2020) : s === 'ssd' ? op('ssdrnd', 2020) : op('seek', 2020);
+export type Mux = 'select'|'poll'|'epoll';
+/** Event-loop overhead per request, µs: select and poll scan every socket on each wakeup; epoll returns only the ready ones ([3] 2:06–2:25). */
+export const muxOverheadUs = (conns:number, m:Mux) => m === 'epoll' ? CH16.fdScanNs / 1000 : conns * CH16.fdScanNs / (CH16.readyPerWake * 1000);
+/** One single-threaded instance: commands/s. A slow command blocks the loop for slowMs, slowPerSec times a second. */
+export function redisInstance(o:{ store:Store16; conns:number; mux:Mux; slowMs:number; slowPerSec:number }) {
+  const opUs = CH16.redisCmdUs + storeNs(o.store) / 1000 + muxOverheadUs(o.conns, o.mux);
+  const blocked = Math.min(0.95, o.slowMs * o.slowPerSec / 1000);
+  const cap = 1e6 / opUs * (1 - blocked);
+  const refused = o.mux === 'select' ? Math.max(0, o.conns - CH16.selectMaxFds) : 0;
+  // A request that arrives during a slow command waits for the rest of it: on average slowMs / 2, for a share `blocked` of requests.
+  const baseMs = CH16.dcRttMs + opUs / 1000 + blocked * o.slowMs / 2;
+  return { opUs, blocked, cap, refused, baseMs };
+}
+export const REDIS_DEFAULT = { store:'mem' as Store16, conns:10_000, mux:'epoll' as Mux, slowMs:0, slowPerSec:1 };
+export const CONN_STOPS = [10, 100, 1000, 10_000, 100_000];
+export const muxSeries = () => CONN_STOPS.map(c => ({ conns:c, poll:+muxOverheadUs(c, 'poll').toFixed(3), epoll:+muxOverheadUs(c, 'epoll').toFixed(3) }));
+export const storeSeries16 = () => (['mem', 'ssd', 'hdd'] as Store16[]).map(s => ({ s, ns:storeNs(s), ops:Math.round(redisInstance({ ...REDIS_DEFAULT, store:s }).cap) }));
+/** Universal Scalability Law: relative throughput of N threads that share data under locks. */
+export const usl = (n:number) => n / (1 + CH16.uslSigma * (n - 1) + CH16.uslKappa * n * (n - 1));
+export const coresSeries = (cores:number = CH16.cores) => Array.from({ length:cores }, (_, k) => { const n = k + 1;
+  return { n, single:1, threads:+usl(n).toFixed(2), instances:n }; });
+
+// ---- [4] Eight data structures: steps per lookup ----
+
+export type Ds = 'skip'|'hash'|'sstable'|'lsm'|'btree'|'inverted'|'suffix'|'rtree';
+const log2 = (n:number) => Math.log2(Math.max(2, n));
+/** Pointer-chasing steps for one lookup among n items. Linear scan: n. */
+export function dsSteps(d:Ds|'scan', n:number) {
+  switch (d) {
+    case 'scan': return n;
+    case 'hash': return 1;                                                   // one hash, one bucket
+    case 'skip': return 2 * log2(n);                                         // expected cost with p = 1/2 (Pugh)
+    case 'sstable': return log2(n);                                          // binary search over sorted keys
+    case 'lsm': return log2(n) + lsmLevels();                               // a Bloom filter probe per level, then one table
+    case 'btree': return Math.ceil(Math.log(Math.max(2, n)) / Math.log(CH16.btreeFanout)); // one page per level
+    case 'inverted': return 1 + n * CH16.postingShare;                       // one dictionary lookup, then the posting list
+    case 'suffix': return CH16.patternLen + 1;                               // walk the pattern; independent of n
+    case 'rtree': return Math.ceil(Math.log(Math.max(2, n)) / Math.log(CH16.rtreeFanout)) * 2; // a few overlapping boxes per level
+  }
+}
+/** Lookups per second on one core: 1 s ÷ ((overhead + steps) × one memory reference). */
+export const dsCap = (d:Ds|'scan', n:number) => 1e9 / ((CH16.queryOverheadSteps + dsSteps(d, n)) * CH16.stepNs);
+export const dsBaseMs = (d:Ds, n:number) => CH16.dcRttMs + (CH16.queryOverheadSteps + dsSteps(d, n)) * CH16.stepNs / 1e6;
+export const N_STOPS = [1e3, 1e4, 1e5, 1e6, 1e7, 1e8];
+export const dsSeries = (d:Ds) => N_STOPS.map(n => ({ n, scan:Math.round(dsSteps('scan', n)), ds:+dsSteps(d, n).toFixed(1) }));
+
+/** Skip list levels: deterministic coin flips from the key's hash, 1–4 levels ([4] 0:22). */
+export const skipHeight = (k:number) => { let h = hash32(`skip${k}`), l = 1; while ((h & 1) && l < 4) { l++; h >>>= 1; } return l; };
+/** Search from the top-left head: move right while the next key ≤ target, otherwise drop a level. Returns visited [level, index] cells (index −1 = head). */
+export function skipSearch(keys:number[], target:number) {
+  const H = keys.map(skipHeight), top = Math.max(...H); const path:[number, number][] = []; let i = -1, cmp = 0;
+  for (let lvl = top; lvl >= 1; lvl--) {
+    path.push([lvl, i]);
+    for (;;) { let j = i + 1; while (j < keys.length && H[j] < lvl) j++; if (j >= keys.length) break; cmp++; if (keys[j] <= target) { i = j; path.push([lvl, i]); } else break; }
+  }
+  return { path, found:i >= 0 && keys[i] === target, cmp, linear:keys.findIndex(k => k >= target) + 1 || keys.length, heights:H, top };
+}
+/** B+ tree by bulk loading: leaves of `leaf` keys, internal nodes of `fan` children ([4] 2:38: data in leaves, keys only inside). */
+export type BNode = { keys:number[]; kids:number[] };
+export function bplusBuild(keys:number[], leaf = 3, fan = 3) {
+  const levels:BNode[][] = []; let cur:BNode[] = []; for (let i = 0; i < keys.length; i += leaf) cur.push({ keys:keys.slice(i, i + leaf), kids:[] });
+  levels.unshift(cur); const firstKey = (lvl:number, idx:number):number => { let l = lvl, i = idx; while (l < levels.length - 1) { i = levels[l][i].kids[0]; l++; } return levels[l][i].keys[0]; };
+  while (cur.length > 1) { const up:BNode[] = [];
+    for (let i = 0; i < cur.length; i += fan) { const kids = cur.slice(i, i + fan).map((_, j) => i + j); up.push({ kids, keys:[] }); }
+    levels.unshift(up); up.forEach(u => { u.keys = u.kids.slice(1).map(k => firstKey(1, k)); }); cur = up; }
+  return levels;
+}
+/** Root-to-leaf path for target: at each node, follow the child after every separator ≤ target. */
+export function bplusSearch(levels:BNode[][], target:number) {
+  const path:number[] = [0]; let idx = 0;
+  for (let l = 0; l < levels.length - 1; l++) { const nd = levels[l][idx]; const c = nd.keys.filter(k => k <= target).length; idx = nd.kids[c]; path.push(idx); }
+  return { path, found:levels[levels.length - 1][idx].keys.includes(target) };
+}
+/** Inverted index: word → sorted document ids ([4] 3:04). */
+export function invertedIndex(docs:string[]) {
+  const idx = new Map<string, number[]>();
+  docs.forEach((d, i) => new Set(d.toLowerCase().split(/[^a-z0-9+]+/).filter(Boolean)).forEach(w => idx.set(w, [...(idx.get(w) ?? []), i])));
+  return idx;
+}
+/** Suffix tree by inserting every suffix of s$ into a trie and compressing single-child chains ([4] 3:23). */
+export type SNode = { edge:string; kids:SNode[]; leaf?:number };
+export function suffixTree(s:string):SNode {
+  const t = s + '$'; type T = { kids:Map<string, T>; leaf?:number }; const root:T = { kids:new Map() };
+  for (let i = 0; i < t.length; i++) { let n = root; for (const ch of t.slice(i)) { if (!n.kids.has(ch)) n.kids.set(ch, { kids:new Map() }); n = n.kids.get(ch)!; } n.leaf = i; }
+  const comp = (edge:string, n:T):SNode => { let e = edge, m = n; while (m.kids.size === 1 && m.leaf === undefined) { const [c, k] = [...m.kids.entries()][0]; e += c; m = k; }
+    return { edge:e, leaf:m.leaf, kids:[...m.kids.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([c, k]) => comp(c, k)) }; };
+  return { edge:'', kids:[...root.kids.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([c, k]) => comp(c, k)) };
+}
+/** Walk the pattern from the root; returns the nodes on the path and every suffix start below the end point. */
+export function suffixFind(root:SNode, p:string) {
+  const path:SNode[] = [root]; let n = root, rest = p;
+  while (rest.length) { const k = n.kids.find(c => c.edge[0] === rest[0]); if (!k) return { path, hits:[] as number[], ok:false };
+    const m = Math.min(k.edge.length, rest.length); if (k.edge.slice(0, m) !== rest.slice(0, m)) return { path, hits:[] as number[], ok:false };
+    path.push(k); n = k; rest = rest.slice(m); }
+  const hits:number[] = []; const walk = (x:SNode) => { if (x.leaf !== undefined) hits.push(x.leaf); x.kids.forEach(walk); }; walk(n);
+  return { path, hits:hits.sort((a, b) => a - b), ok:true };
+}
+/** R-tree by sort-tile-recursive packing: 2 vertical slabs, 2 leaves each ([4] 3:38). */
+export type Pt16 = { name:string; x:number; y:number };
+export type Box16 = { x0:number; y0:number; x1:number; y1:number };
+const mbr = (ps:Pt16[]):Box16 => ({ x0:Math.min(...ps.map(p => p.x)), y0:Math.min(...ps.map(p => p.y)), x1:Math.max(...ps.map(p => p.x)), y1:Math.max(...ps.map(p => p.y)) });
+const hitBox = (a:Box16, b:Box16) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+export function rtree(points:Pt16[]) {
+  const byX = [...points].sort((a, b) => a.x - b.x), half = Math.ceil(byX.length / 2);
+  return [byX.slice(0, half), byX.slice(half)].map(slab => { const byY = [...slab].sort((a, b) => a.y - b.y), q = Math.ceil(byY.length / 2);
+    const leaves = [byY.slice(0, q), byY.slice(q)].map(ps => ({ box:mbr(ps), pts:ps })); return { box:mbr(slab), leaves }; });
+}
+export function rtreeQuery(tree:ReturnType<typeof rtree>, w:Box16) {
+  let nodes = 0, checks = 0; const hits:string[] = []; const visited:Box16[] = [];
+  tree.forEach(p => { nodes++; if (!hitBox(p.box, w)) return; visited.push(p.box);
+    p.leaves.forEach(l => { nodes++; if (!hitBox(l.box, w)) return; visited.push(l.box);
+      l.pts.forEach(pt => { checks++; if (pt.x >= w.x0 && pt.x <= w.x1 && pt.y >= w.y0 && pt.y <= w.y1) hits.push(pt.name); }); }); });
+  return { nodes, checks, hits, visited };
+}
+
+// ---- [7] SQL: a small shop for the joins example ----
+
+export type Customer = { id:number; name:string; country:string };
+export type Order = { id:number; customer_id:number|null; amount:number; status:'shipped'|'pending'|'cancelled' };
+export const CUSTOMERS:Customer[] = [
+  { id:1, name:'Alice', country:'US' }, { id:2, name:'Bob', country:'UK' }, { id:3, name:'Chen', country:'CN' },
+  { id:4, name:'Dana', country:'US' }, { id:5, name:'Emeka', country:'NG' }, { id:6, name:'Farah', country:'UK' },
+];
+/** Farah has no orders; order 112 is a guest checkout with no customer. Both matter for joins ([7] 1:44). */
+export const ORDERS:Order[] = [
+  { id:101, customer_id:1, amount:120, status:'shipped' }, { id:102, customer_id:1, amount:80, status:'shipped' }, { id:103, customer_id:2, amount:200, status:'pending' },
+  { id:104, customer_id:2, amount:45, status:'shipped' }, { id:105, customer_id:3, amount:300, status:'shipped' }, { id:106, customer_id:3, amount:60, status:'shipped' },
+  { id:107, customer_id:3, amount:90, status:'cancelled' }, { id:108, customer_id:4, amount:150, status:'shipped' }, { id:109, customer_id:5, amount:30, status:'pending' },
+  { id:110, customer_id:5, amount:75, status:'shipped' }, { id:111, customer_id:1, amount:55, status:'pending' }, { id:112, customer_id:null, amount:40, status:'shipped' },
+];
+
+export type Cell16 = string|number|null;
+
+// ---- [5] The video's example: top 10 customers with at least $1,000 spent on orders since 2023-01-01 ----
+
+export const SHOP_CUSTOMERS:{ id:number; name:string }[] = ['Alice', 'Bob', 'Chen', 'Dana', 'Emeka', 'Farah', 'Gita', 'Hiro', 'Ines', 'Jon', 'Kofi', 'Lena', 'Mateo', 'Nora'].map((name, i) => ({ id:i + 1, name }));
+export type ShopOrder = { id:number; customer_id:number; order_date:string; amount:number };
+/** Recent orders, chosen to hit the edges: Dana's big order is on 2022-12-30 (excluded), Nora spent exactly $1,000 on 2023-01-01 (included), Mateo has no 2023 orders. */
+const RECENT:[number, string, number][] = [
+  [1, '2023-02-10', 600], [1, '2023-08-01', 550], [1, '2022-05-03', 900], [2, '2023-03-15', 1200], [2, '2021-11-20', 300],
+  [3, '2023-01-05', 400], [3, '2023-06-18', 700], [3, '2024-01-09', 650], [4, '2022-12-30', 1500], [4, '2023-04-02', 200],
+  [5, '2023-09-09', 980], [5, '2024-02-14', 450], [6, '2023-05-05', 300], [6, '2023-07-07', 350], [6, '2023-10-10', 380],
+  [7, '2024-03-03', 2100], [8, '2022-08-08', 800], [8, '2023-11-11', 650], [9, '2023-02-28', 500], [9, '2023-12-01', 520],
+  [10, '2023-06-06', 1100], [10, '2023-06-20', 90], [11, '2021-04-04', 700], [11, '2023-03-30', 1300], [12, '2023-08-15', 750],
+  [12, '2024-04-01', 800], [13, '2022-02-02', 400], [13, '2022-09-09', 1200], [14, '2023-01-01', 1000],
+];
+/** Plus two 2020 orders per customer: years of history make the date filter selective, as in a real orders table. */
+export const SHOP_ORDERS:ShopOrder[] = [...RECENT, ...SHOP_CUSTOMERS.flatMap(c => [[c.id, `2020-${String(1 + (c.id * 5) % 12).padStart(2, '0')}-1${c.id % 9}`, 100 + (c.id * 37) % 400], [c.id, `2020-${String(1 + (c.id * 7) % 12).padStart(2, '0')}-2${c.id % 8}`, 120 + (c.id * 53) % 500]] as [number, string, number][])]
+  .map(([customer_id, order_date, amount], i) => ({ id:1001 + i, customer_id, order_date, amount }));
+export const SHOP_SINCE = '2023-01-01';
+export type ShopIdx = 'none'|'plain'|'covering';
+export type ShopJoin = 'nested'|'hash'|'index';
+export type ShopQ = { sargable:boolean; idx:ShopIdx; join:ShopJoin; minSpent:number; limit:number };
+export const SHOPQ0:ShopQ = { sargable:true, idx:'none', join:'hash', minSpent:1000, limit:10 };
+/** The configuration the video recommends: sargable filter, covering index, index on the join column. */
+export const SHOPQ_BEST:ShopQ = { ...SHOPQ0, idx:'covering', join:'index' };
+export type ShopStep = { key:'from'|'join'|'where'|'group'|'having'|'select'|'order'|'limit'; clause:string; head:string[]; rows:Cell16[][]; note:string };
+export type PlanOp = { op:string; detail:string; cost:number; depth:number; bad?:boolean };
+export const SQL_ROW_STOPS = [10_000, 100_000, 1_000_000, 10_000_000];
+/** Logical steps of the example, in the video's order ([5] 5:14): FROM, JOIN, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, LIMIT. */
+export function runShop(q:ShopQ):ShopStep[] {
+  const name = (id:number) => SHOP_CUSTOMERS.find(c => c.id === id)!.name;
+  const joined = SHOP_ORDERS.map(o => ({ o, c:SHOP_CUSTOMERS.find(c => c.id === o.customer_id)! }));
+  const where = joined.filter(r => r.o.order_date >= SHOP_SINCE);
+  const g = new Map<number, { n:number; total:number }>(); where.forEach(r => { const x = g.get(r.c.id) ?? { n:0, total:0 }; x.n++; x.total += r.o.amount; g.set(r.c.id, x); });
+  const groups = [...g.entries()].map(([id, x]) => ({ id, ...x }));
+  const having = groups.filter(x => x.total >= q.minSpent);
+  const ordered = [...having].sort((a, b) => b.total - a.total || a.id - b.id);
+  const jh = ['c.id', 'c.name', 'o.id', 'o.order_date', 'o.amount'], jr = (r:{ o:ShopOrder; c:{ id:number; name:string } }) => [r.c.id, r.c.name, r.o.id, r.o.order_date, r.o.amount];
+  const gh = ['c.id', 'COUNT(o.id)', 'SUM(o.amount)'], gr = (x:{ id:number; n:number; total:number }) => [x.id, x.n, x.total];
+  const out = ['customer_id', 'total_orders', 'total_spent'];
+  return [
+    { key:'from', clause:'FROM customers c', head:['c.id', 'c.name'], rows:SHOP_CUSTOMERS.map(c => [c.id, c.name]), note:'Choose the tables to work with. This and the join build the working set every later step sees.' },
+    { key:'join', clause:'JOIN orders o ON c.id = o.customer_id', head:jh, rows:joined.map(jr), note:'Combine customers and orders on the common id and customer_id columns. An index on the join column makes this much faster.' },
+    { key:'where', clause:q.sargable ? `WHERE o.order_date >= '${SHOP_SINCE}'` : 'WHERE YEAR(o.order_date) >= 2023', head:jh, rows:where.map(jr),
+      note:q.sargable ? 'A direct comparison on the column: sargable, so an index on order_date can find these rows without reading the rest.' : 'YEAR() must run on every row before it can be compared: not sargable, so an index on order_date cannot be used.' },
+    { key:'group', clause:'GROUP BY c.id', head:gh, rows:groups.map(gr), note:`One group per customer with orders since ${SHOP_SINCE}. ${name(13)} has none, so ${name(13)} is already gone.` },
+    { key:'having', clause:`HAVING SUM(o.amount) >= ${q.minSpent}`, head:gh, rows:having.map(gr), note:'Keep the groups that spent a significant amount. HAVING filters groups with aggregates; WHERE could not, because it runs before grouping.' },
+    { key:'select', clause:'SELECT c.id AS customer_id, COUNT(o.id) AS total_orders, SUM(o.amount) AS total_spent', head:out, rows:having.map(gr),
+      note:'Written first, run sixth: only now do the output columns and their aliases exist. A covering index can supply every column used here, in WHERE and in the join.' },
+    { key:'order', clause:'ORDER BY total_spent DESC', head:out, rows:ordered.map(gr), note:'Sort, largest spender first. ORDER BY can use the alias total_spent because it runs after SELECT.' },
+    { key:'limit', clause:`LIMIT ${q.limit}`, head:out, rows:ordered.slice(0, q.limit).map(gr), note:`Keep the top ${q.limit}. The sort had to see every qualifying group first, so keep that set small with filters, and paginate.` },
+  ];
+}
+/** Physical plan with estimated costs in row-equivalents, as an EXPLAIN would show ([5] 0:31): the sequence of operations, the chosen join algorithm, a cost per step.
+ *  The 57-order sample stands for a table of `rows` orders; customers scale with it. */
+export function shopPlan(q:ShopQ, rows:number) {
+  const f = rows / SHOP_ORDERS.length, S = rows, C = SHOP_CUSTOMERS.length * f;
+  const steps = runShop(q), M = steps[2].rows.length * f, G = steps[3].rows.length * f, H = steps[4].rows.length * f;
+  const useIdx = q.idx !== 'none' && q.sargable;
+  const scan:PlanOp = useIdx
+    ? { op:q.idx === 'covering' ? 'Index-only range scan' : 'Index range scan + table lookups', detail:q.idx === 'covering' ? 'idx_orders (order_date, customer_id, amount): every needed column is in the index' : `idx_orders_date: ${kfmt16(M)} entries, then a table lookup for each`,
+        cost:CH16.btreeSeekRows + M * (q.idx === 'covering' ? 1 : 1 + CH16.lookupRows), depth:3 }
+    : { op:'Full scan of orders', detail:!q.sargable && q.idx !== 'none' ? `YEAR(order_date) on all ${kfmt16(S)} rows: the index exists but cannot be used` : `filter order_date on all ${kfmt16(S)} rows: no index on order_date`,
+        cost:S * (1 + (q.sargable ? 0 : CH16.fnRows)), depth:3, bad:true };
+  const join:PlanOp = q.join === 'nested' ? { op:'Nested loop join', detail:'no index on the join column: every filtered order is compared with every customer', cost:M * C, depth:1, bad:true }
+    : q.join === 'hash' ? { op:'Hash join', detail:'build a hash table of customers, probe it with each filtered order', cost:C + M, depth:1 }
+    : { op:'Index nested loop join', detail:'look up each order’s customer through the index on the join column', cost:M * CH16.lookupRows, depth:1 };
+  const custScan:PlanOp = { op:q.join === 'index' ? 'Index lookups on customers' : 'Full scan of customers', detail:q.join === 'index' ? 'counted in the join' : `${kfmt16(C)} rows`, cost:q.join === 'index' ? 0 : C, depth:2 };
+  const plan:PlanOp[] = [
+    { op:'Limit', detail:`${q.limit} rows`, cost:Math.min(q.limit, H), depth:0 },
+    { op:'Sort (top-N)', detail:`total_spent DESC, ${kfmt16(H)} groups`, cost:H * Math.log2(Math.max(2, Math.min(q.limit, H))), depth:0 },
+    { op:'Filter (HAVING)', detail:`SUM(amount) >= ${q.minSpent}`, cost:G, depth:0 },
+    { op:'Hash aggregate (GROUP BY)', detail:`${kfmt16(M)} rows into ${kfmt16(G)} groups`, cost:M, depth:0 },
+    join, { ...scan, depth:2 }, custScan,
+  ];
+  const cost = plan.reduce((a, p) => a + p.cost, 0);
+  return { steps, plan, cost, cap:CH16.rowsPerSec / cost, M, S, useIdx };
+}
+const kfmt16 = (v:number) => v >= 1e9 ? `${fmt(v / 1e9)}B` : v >= 1e6 ? `${fmt(v / 1e6)}M` : v >= 1e3 ? `${fmt(v / 1e3)}k` : fmt(v, 0);
+
+
+// ---- [6] ACID ----
+
+export type Iso = 'ru'|'rc'|'rr'|'ser';
+export const ISO_NAMES:Record<Iso, string> = { ru:'Read uncommitted', rc:'Read committed', rr:'Repeatable read', ser:'Serializable' };
+export type Anomaly = 'dirty'|'nonrepeat'|'phantom';
+/** Which anomalies each level allows (SQL standard; [6] 2:11–3:47). */
+export const ISO_ALLOWS:Record<Iso, Record<Anomaly, boolean>> = {
+  ru:{ dirty:true, nonrepeat:true, phantom:true }, rc:{ dirty:false, nonrepeat:true, phantom:true },
+  rr:{ dirty:false, nonrepeat:false, phantom:true }, ser:{ dirty:false, nonrepeat:false, phantom:false },
+};
+/** Throughput factor: conflicting transactions wait or retry; stricter levels make more of them wait. */
+export const isoFactor = (l:Iso, contentionPct:number = CH16.contentionPct) => 1 / (1 + contentionPct / 100 * CH16.isoBlock[l] * CH16.blockCost);
+export const isoSeries = (contentionPct:number) => (Object.keys(ISO_NAMES) as Iso[]).map(l => ({ l:ISO_NAMES[l], tps:Math.round(CH16.dbQps * isoFactor(l, contentionPct)) }));
+export type Durab = 'memory'|'wal'|'replicated';
+/** Commit latency: the work, plus an fsync of the log, plus a round trip to a replica ([6] 4:08–4:23). */
+export const commitMs = (d:Durab) => CH16.memQueryMs + (d === 'memory' ? 0 : CH16.fsyncMs) + (d === 'replicated' ? CH16.dcRttMs : 0);
+
+// ---- [7] Indexes: faster reads, slower writes ----
+
+/** Pages an index lookup visits: log100(n), at least 1. */
+export const indexDepth = (rows:number) => Math.max(1, Math.ceil(Math.log(Math.max(2, rows)) / Math.log(CH16.btreeFanout)));
+/** Row-equivalents touched by one lookup and by one insert with `indexes` secondary indexes ([7] 3:28–3:35). */
+export function indexCost(rows:number, indexes:number, readPct:number) {
+  const d = indexDepth(rows), touch = CH16.indexTouchRows;
+  const read = indexes > 0 ? d * touch + 1 : rows;                    // no index: a full table scan
+  const write = 1 + indexes * d * touch;                               // the row, plus one B-tree insert per index
+  const avg = readPct / 100 * read + (1 - readPct / 100) * write;
+  return { d, read, write, avg, cap:CH16.rowsPerSec / avg };
+}
+export const indexSeries = (indexes:number) => [1e3, 1e4, 1e5, 1e6, 1e7, 1e8].map(n => ({ n, scan:n, lookup:indexCost(n, Math.max(1, indexes), 100).read, insert:indexCost(n, indexes, 0).write }));

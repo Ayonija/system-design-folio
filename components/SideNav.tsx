@@ -21,6 +21,7 @@ const CHAPTERS: { n: number; name: string; href: string | null }[] = [
   { n:13, name:'Design a search autocomplete system', href:'/chapters/search-autocomplete' },
   { n:14, name:'Design YouTube', href:'/chapters/youtube' },
   { n:15, name:'Design Google Drive', href:'/chapters/google-drive' },
+  { n:16, name:'Decisions around databases', href:'/chapters/database-decisions' },
 ];
 
 function List({ path, onPick }: { path: string; onPick?: () => void }) {
