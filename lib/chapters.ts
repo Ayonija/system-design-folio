@@ -15,6 +15,7 @@ export const CHAPTERS: { num: number; slug: string }[] = [
   { num: 13, slug: 'search-autocomplete' },
   { num: 14, slug: 'youtube' },
   { num: 15, slug: 'google-drive' },
+  { num: 16, slug: 'database-decisions' },
 ];
 
 export const chapterHref = (slug: string) => `/chapters/${slug}`;

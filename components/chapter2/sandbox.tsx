@@ -49,6 +49,8 @@ export type Sandbox = {
   ring?:RingSpec;
   /** Optional: canvas caption for the current widget setting; replaces the stage's `figure` (chapter 5 canvases change figure as you act). */
   figure?:string;
+  /** Optional: changing it refits the canvas (chapter 16 views draw different parts of one stage graph). */
+  canvasKey?:string;
 };
 type Set = <K extends keyof W>(k:K, v:W[K]) => void;
 type Args = { extra:Extra; w:W; set:Set; dead:string[]; hit:number; setHit:(v:number) => void; jump:(x:Extra) => void };

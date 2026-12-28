@@ -23,6 +23,7 @@ import { chapter12Sandbox, W12_0, type W12 } from './chapter12/sandbox';
 import { chapter15Sandbox, W15_0, type W15 } from './chapter15/sandbox';
 import { chapter13Sandbox, W13_0, type W13 } from './chapter13/sandbox';
 import { chapter14Sandbox, W14_0, type W14 } from './chapter14/sandbox';
+import { chapter16Sandbox, W16_0, type W16 } from './chapter16/sandbox';
 
 const DEFAULT_LOAD_MAX = 6000; // chapter 1 traffic slider range
 const kfmt = (v:number) => v >= 1000 ? `${v / 1000}k` : `${v}`;
@@ -58,6 +59,8 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
   const set14 = <K extends keyof W14>(k:K, v:W14[K]) => setW14(p => ({ ...p, [k]:v }));
   const [w15, setW15] = useState<W15>(W15_0);
   const set15 = <K extends keyof W15>(k:K, v:W15[K]) => setW15(p => ({ ...p, [k]:v }));
+  const [w16, setW16] = useState<W16>(W16_0);
+  const set16 = <K extends keyof W16>(k:K, v:W16[K]) => setW16(p => ({ ...p, [k]:v }));
   const s = stages[i];
   useEffect(() => { setDead([]); if (s.loadInit) setLoad(s.loadInit); }, [i]); // eslint-disable-line
   // On the last stage, "Next" leads to the next chapter (or back to the chapter list after the last one).
@@ -95,7 +98,8 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
     ?? chapter12Sandbox({ extra:s.extra, w:w12, set:set12, dead, load })
     ?? chapter13Sandbox({ extra:s.extra, w:w13, set:set13, dead, load })
     ?? chapter14Sandbox({ extra:s.extra, w:w14, set:set14, dead, load })
-    ?? chapter15Sandbox({ extra:s.extra, w:w15, set:set15, dead, load, jump })) : null;
+    ?? chapter15Sandbox({ extra:s.extra, w:w15, set:set15, dead, load, jump })
+    ?? chapter16Sandbox({ extra:s.extra, w:w16, set:set16, dead, load, jump })) : null;
   const kill = box?.kill ?? s.kill;
   const synced = box?.syncLoad ?? null;
   useEffect(() => { if (synced !== null) setLoad(synced); }, [synced, i]);
@@ -110,7 +114,8 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
   const flow = box?.admitted ?? load;
   const outage = units.length === 0 || notes.some(k => k[0]) || !!box?.outage;
   const latency = outage ? null : roundMs(latencyMs(flow, cap, base));
-  const util = cap > 0 ? flow / cap : 0;
+  // Zero capacity with traffic flowing (e.g. chapter 16 with compaction stopped) is over capacity, not 0%.
+  const util = cap > 0 ? flow / cap : flow > 0 ? Infinity : 0;
   const dbLoad = s.extra === 'cache' ? Math.round(dbLoadAfterCache(load, hit, !dead.includes('cache'))) : null;
   const shard = uid % 4;
   const focus = box?.focus ?? s.focus ?? [];
@@ -119,11 +124,11 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
 
   const nodes: Node[] = useMemo(() => vis.map(n => ({ id:n.id, type:'arch', position:{ x:n.x, y:n.y }, ...(n.kind === 'ring' ? { draggable:false, selectable:false } : {}),
     data:{ label:n.label, kind:n.kind, dead:dead.includes(n.id), focus:focus.includes(n.id) || (s.extra === 'shard' && n.id === `sh${shard}`), hot:(s.extra === 'shard' && celeb && n.id === 'sh2') || hot.includes(n.id), ring: n.kind === 'ring' ? box?.ring : undefined } })),
-    [s, load, dead, uid, celeb, focus.join(), hot.join(), vis.map(n => n.label).join(), box?.ring]); // eslint-disable-line
+    [s, load, dead, uid, celeb, focus.join(), hot.join(), vis.map(n => `${n.id}:${n.label}`).join(), box?.ring]); // eslint-disable-line
   const edges: Edge[] = useMemo(() => (box?.edges ?? s.edges).filter(e => vis.some(n => n.id === e.source) && vis.some(n => n.id === e.target)).map(e => ({
     id:e.id, source:e.source, target:e.target, type:'pulse', label:e.label,
     data:{ dead:dead.includes(e.source) || dead.includes(e.target), load: vis.find(n => n.id === e.target)?.kind === 'server' ? flow : load, hot:(s.extra === 'shard' && celeb && e.target === 'sh2') || (box !== null && !outage && flow > cap && e.target === 'web') || hot.includes(e.target) } })),
-    [s, load, flow, dead, celeb, outage, cap, box !== null, hot.join(), box?.edges?.map(e => `${e.id}:${e.label ?? ''}`).join()]); // eslint-disable-line
+    [s, load, flow, dead, celeb, outage, cap, box !== null, hot.join(), box?.edges?.map(e => `${e.id}:${e.label ?? ''}`).join(), vis.map(n => n.id).join()]); // eslint-disable-line
   const toggle = (id: string) => kill?.[id] && setDead(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
   const label = (id: string) => vis.find(n => n.id === id)?.label ?? s.nodes.find(n => n.id === id)?.label ?? id;
 
@@ -148,11 +153,19 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
         </nav>
         <h1 className="font-serif text-3xl leading-tight">{s.title}</h1>
         <ul className="mt-5 space-y-3 text-[15px] leading-relaxed">{s.points.map(p => <li key={p} className="border-l-2 border-line pl-3">{p}</li>)}</ul>
+        {s.groups?.map(g => (
+          <section key={g.title} className="mt-7">
+            <h2 className="font-serif text-xl">{g.title}</h2>
+            <ul className="mt-3 space-y-3 text-[15px] leading-relaxed">{g.points.map(p => <li key={p} className="border-l-2 border-line pl-3">{p}</li>)}</ul>
+          </section>))}
         {(s.pros.length > 0 || s.cons.length > 0) && (
           <div className="mt-8 grid gap-4 sm:grid-cols-2">
             <div><h2 className="mb-2 font-serif text-lg text-good">Advantages</h2>{s.pros.map(p => <div key={p} className="mb-1.5 border-l-4 border-good/70 bg-good/5 px-3 py-1.5 text-sm">{p}</div>)}</div>
             <div><h2 className="mb-2 font-serif text-lg text-bad">Trade-offs</h2>{s.cons.map(p => <div key={p} className="mb-1.5 border-l-4 border-bad/70 bg-bad/5 px-3 py-1.5 text-sm">{p}</div>)}</div>
           </div>)}
+        {s.sources && s.sources.length > 0 && (
+          <div className="mt-8 text-sm"><h2 className="mb-2 font-serif text-lg">Sources</h2>
+            <ul className="space-y-1">{s.sources.map(r => <li key={r.href}><a href={r.href} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2">{r.label}</a></li>)}</ul></div>)}
         <div className="mt-10 flex justify-between text-sm">
           {!first
             ? <button onClick={() => setI(i - 1)} title="Previous (←)" className="rounded border border-line px-4 py-2">Previous</button>
@@ -166,7 +179,7 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
       </section>
 
       <section className="flex min-h-[80vh] flex-col lg:min-h-0">
-        <div className="relative min-h-[320px] flex-1">{(box?.figure ?? s.figure) && <p className="pointer-events-none absolute left-4 top-3 z-10 text-xs text-muted">{box?.figure ?? s.figure}</p>}<Canvas key={s.id} nodes={nodes} edges={edges} onNodeClick={toggle} /></div>
+        <div className="relative min-h-[320px] flex-1">{(box?.figure ?? s.figure) && <p className="pointer-events-none absolute left-4 top-3 z-10 text-xs text-muted">{box?.figure ?? s.figure}</p>}<Canvas key={`${s.id}:${box?.canvasKey ?? ''}`} nodes={nodes} edges={edges} onNodeClick={toggle} /></div>
         <div className="space-y-4 border-t border-line bg-white px-6 py-4 text-sm lg:max-h-[62vh] lg:overflow-y-auto">
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
             <label className="flex items-center gap-3">Traffic <input type="range" min={100} max={loadMax} step={loadStep} value={load} onChange={e => setLoad(+e.target.value)} className="accent-[#2f5d7c]" /><span className="min-w-24 tabular-nums">{loadMax >= 1_000_000 ? fmtInt(load) : load} req/s</span></label>
@@ -185,7 +198,7 @@ export function Chapter({ stages = chapter1 }: { stages?: Stage[] }) {
             <div><span className="text-muted">Status </span><b className={outage ? 'text-bad' : flow > cap ? 'text-bad' : 'text-good'}>{outage ? 'Outage' : flow > cap ? 'Overloaded' : 'Healthy'}</b></div>
             {box?.admitted !== undefined && <div><span className="text-muted">To servers </span><b className="tabular-nums">{Math.round(flow)} req/s</b></div>}
             <div><span className="text-muted">Capacity </span><b className="tabular-nums">{cap} req/s</b></div>
-            <div><span className="text-muted">Utilization </span><b className={`tabular-nums ${!outage && util > 1 ? 'text-bad' : ''}`}>{outage ? 'n/a' : `${Math.round(util * 100)}%`}</b></div>
+            <div><span className="text-muted">Utilization </span><b className={`tabular-nums ${!outage && util > 1 ? 'text-bad' : ''}`}>{outage ? 'n/a' : util === Infinity ? 'over capacity' : `${Math.round(util * 100)}%`}</b></div>
             <div><span className="text-muted">Latency </span><b className="tabular-nums">{latency ? `${latency} ms` : 'n/a'}</b></div>
             {dbLoad !== null && <div><span className="text-muted">Database load </span><b className="tabular-nums">{dbLoad} req/s</b></div>}
             {box?.metrics.map(m => <div key={m.k}><span className="text-muted">{m.k} </span><b className={`tabular-nums ${m.tone === 'good' ? 'text-good' : m.tone === 'bad' ? 'text-bad' : ''}`}>{m.v}</b></div>)}

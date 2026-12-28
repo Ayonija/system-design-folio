@@ -13,6 +13,7 @@ import { stages as chapter12 } from '@/content/chapter12';
 import { stages as chapter15 } from '@/content/chapter15';
 import { stages as chapter13 } from '@/content/chapter13';
 import { stages as chapter14 } from '@/content/chapter14';
+import { stages as chapter16 } from '@/content/chapter16';
 export default function Home() {
   return (
     <main className="mx-auto max-w-2xl px-6 py-24">
@@ -77,6 +78,10 @@ export default function Home() {
       <Link href="/chapters/google-drive" className="mt-4 block border border-line bg-white p-5 hover:border-accent">
         <div className="font-serif text-xl">Chapter 15: Design Google Drive</div>
         <div className="mt-1 text-sm text-muted">{chapter15.length} interactive stages, from resumable uploads and S3 replication to delta sync, the upload and download flows, long polling and failover</div>
+      </Link>
+      <Link href="/chapters/database-decisions" className="mt-4 block border border-line bg-white p-5 hover:border-accent">
+        <div className="font-serif text-xl">Chapter 16: Decisions around databases</div>
+        <div className="mt-1 text-sm text-muted">{chapter16.length} interactive stages, from choosing a database and LSM trees to single-threaded Redis, eight core data structures, SQL execution order, ACID and a SQL roadmap</div>
       </Link>
       <p className="mt-8 border-l-2 border-line pl-3 text-sm leading-relaxed text-muted">In every chapter, drag the traffic slider, kill a server or database, and watch capacity and latency respond. The numbers come from a simple stated model, not benchmarks, so you can see why each design choice holds up or breaks.</p>
     </main>

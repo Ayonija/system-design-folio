@@ -33,7 +33,8 @@ export type Extra =
   | 'gd-versions' | 'gd-cold' | 'gd-failover' | 'gd-reconnect' | 'gd-direct' | 'gd-presence' | 'gd-recap' // chapter 15 widgets
   | 'yt-home' | 'yt-scope' | 'yt-estimate' | 'yt-cdncost' | 'yt-hld' | 'yt-parts' | 'yt-flowa' | 'yt-flowb' | 'yt-stream' | 'yt-protocols' | 'yt-edge' | 'yt-raw'
   | 'yt-codec' | 'yt-dag' | 'yt-ladder' | 'yt-abr' | 'yt-arch' | 'yt-gop' | 'yt-config' | 'yt-sched' | 'yt-resmgr' | 'yt-workers' | 'yt-temp' | 'yt-output'
-  | 'yt-chunks' | 'yt-centers' | 'yt-queues' | 'yt-presign' | 'yt-protect' | 'yt-longtail' | 'yt-saving' | 'yt-errors' | 'yt-wrapup' | 'yt-recap'; // chapter 14 widgets
+  | 'yt-chunks' | 'yt-centers' | 'yt-queues' | 'yt-presign' | 'yt-protect' | 'yt-longtail' | 'yt-saving' | 'yt-errors' | 'yt-wrapup' | 'yt-recap' // chapter 14 widgets
+  | 'db-choose' | 'db-lsm' | 'db-redis' | 'db-structs' | 'db-order' | 'db-acid' | 'db-roadmap'; // chapter 16 widgets
 export type Stage = { id:string; name:string; title:string; points:string[]; pros:string[]; cons:string[]; nodes:N[]; edges:E[];
   kill?:Record<string,[boolean,string]>; focus?:string[]; mult?:number; extra?:Extra;
   /** Optional: traffic slider maximum (req/s). Default 6,000, as in chapter 1. */
@@ -41,7 +42,11 @@ export type Stage = { id:string; name:string; title:string; points:string[]; pro
   /** Optional: traffic set when the stage opens. Default: keep the current traffic. */
   loadInit?:number;
   /** Optional: caption over the canvas when the canvas redraws a book figure, e.g. 'Figure 7-2: …'. Name a figure only where it is drawn. */
-  figure?:string };
+  figure?:string;
+  /** Optional: points under small headings, shown after `points`. For long stages that cover a whole source (chapter 16). */
+  groups?:{ title:string; points:string[] }[];
+  /** Optional: where the stage's content comes from, listed under the blueprint with links. */
+  sources?:{ label:string; href:string }[] };
 /** Chapter 5: what the canvas 'ring' node draws. Positions are fractions of the hash space, clockwise from x0 at the top. */
 export type RingTone = 'accent'|'ink'|'soft'|'good'|'bad';
 export type RingSpec = {
